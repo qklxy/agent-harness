@@ -6,7 +6,7 @@
   "main": "dist/index.js",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "tsx test/session.test.ts",
+    "test": "tsx test/session.test.ts && tsx test/codex-client.test.ts",
     "start": "tsx src/index.ts"
   },
   "devDependencies": {

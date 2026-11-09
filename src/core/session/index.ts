@@ -4,6 +4,9 @@ export * from "./reply.js";
 export * from "./surface.js";
 export * from "./request-header.js";
 export * from "./tool-history.js";
+export { sendReply } from "./reply.js";
+export type { ReplyResult, SendReplyOptions } from "./reply.js";
+export type { LlmService } from "../../llm/index.js";
 
 import type { Session, SessionMessage, ToolCall } from "./types.js";
 import { ToolHistoryRecorder } from "./tool-history.js";
