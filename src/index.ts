@@ -1,2 +1,5 @@
 export * from "./core/session/index.js";
-export type { LlmService } from "./llm/index.js";
+export * from "./llm/index.js";
+export * from "./tools/index.js";
+export * from "./agent/index.js";
+export * from "./agent-loop/index.js";
