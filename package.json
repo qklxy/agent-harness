@@ -1,0 +1,17 @@
+{
+  "name": "agent-harness",
+  "version": "0.1.0",
+  "description": "Minimal agent harness: session management + LLM service integration",
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "tsx test/session.test.ts",
+    "start": "tsx src/index.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.5.0"
+  }
+}
