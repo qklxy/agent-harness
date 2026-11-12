@@ -55,13 +55,23 @@ export const echoTool: ToolDefinition = {
 
 import { fetchUrlTool } from "./fetch-url.js";
 import { extractLinksTool } from "./extract-links.js";
+import { fetchManyTool } from "./fetch-many.js";
 
 export { fetchUrl, htmlToText } from "./fetch-url.js";
 export type { FetchUrlOptions, FetchUrlResult } from "./fetch-url.js";
 export { extractLinks, extractLinksTool } from "./extract-links.js";
 export type { ExtractedLink, ExtractLinksOptions } from "./extract-links.js";
+export { fetchMany, fetchManyTool } from "./fetch-many.js";
+export type { FetchManyItem, FetchManyOptions } from "./fetch-many.js";
 
-/** 默认工具集：echo（链路自检）+ fetch_url（抓页面）+ extract_links（抽下一步地址） */
+/**
+ * 默认工具集：echo（链路自检）+ fetch_url（抓单页）+ extract_links（抽下一步地址）
+ * + fetch_many（并发抓一批，带并发上限与失败收敛）。
+ */
 export function createDefaultRegistry(): ToolRegistry {
-  return new ToolRegistry().register(echoTool).register(fetchUrlTool).register(extractLinksTool);
+  return new ToolRegistry()
+    .register(echoTool)
+    .register(fetchUrlTool)
+    .register(extractLinksTool)
+    .register(fetchManyTool);
 }

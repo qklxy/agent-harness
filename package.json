@@ -1,14 +1,33 @@
 {
   "name": "agent-harness",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Minimal agent harness: session management + LLM service integration + tool layer",
   "type": "module",
   "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "agent-harness": "dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "tsx test/session.test.ts && tsx test/agent-loop.test.ts && tsx test/tools.test.ts && tsx test/codex-client.test.ts",
     "demo": "tsx src/demo.ts",
+    "cli": "tsx src/cli.ts",
     "start": "tsx src/index.ts"
+  },
+  "keywords": [
+    "agent",
+    "harness",
+    "llm",
+    "codex",
+    "sse"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
