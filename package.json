@@ -1,12 +1,12 @@
 {
   "name": "agent-harness",
-  "version": "0.2.0",
-  "description": "Minimal agent harness: session management + LLM service integration",
+  "version": "0.3.0",
+  "description": "Minimal agent harness: session management + LLM service integration + tool layer",
   "type": "module",
   "main": "dist/index.js",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "tsx test/session.test.ts && tsx test/agent-loop.test.ts && tsx test/codex-client.test.ts",
+    "test": "tsx test/session.test.ts && tsx test/agent-loop.test.ts && tsx test/tools.test.ts && tsx test/codex-client.test.ts",
     "demo": "tsx src/demo.ts",
     "start": "tsx src/index.ts"
   },

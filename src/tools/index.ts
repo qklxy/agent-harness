@@ -52,3 +52,16 @@ export const echoTool: ToolDefinition = {
   description: "回显 args.text",
   run: (args) => String(args.text ?? ""),
 };
+
+import { fetchUrlTool } from "./fetch-url.js";
+import { extractLinksTool } from "./extract-links.js";
+
+export { fetchUrl, htmlToText } from "./fetch-url.js";
+export type { FetchUrlOptions, FetchUrlResult } from "./fetch-url.js";
+export { extractLinks, extractLinksTool } from "./extract-links.js";
+export type { ExtractedLink, ExtractLinksOptions } from "./extract-links.js";
+
+/** 默认工具集：echo（链路自检）+ fetch_url（抓页面）+ extract_links（抽下一步地址） */
+export function createDefaultRegistry(): ToolRegistry {
+  return new ToolRegistry().register(echoTool).register(fetchUrlTool).register(extractLinksTool);
+}
