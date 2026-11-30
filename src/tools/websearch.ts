@@ -294,6 +294,7 @@ export const webSearchTool: ToolDefinition = {
       limit: Number.isFinite(limit) ? limit : DEFAULT_LIMIT,
       provider,
       tavilyApiKey: process.env.TAVILY_API_KEY,
+      order: process.env.TAVILY_API_KEY ? undefined : ["bing", "duckduckgo"] as Exclude<WebSearchProvider, "auto">[],
     });
 
     const head = `provider: ${result.provider} · ${result.results.length} 条 · ${result.tookMs}ms`;
