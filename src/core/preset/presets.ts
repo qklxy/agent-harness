@@ -1,0 +1,101 @@
+/**
+ * 内置插件与 preset 清单。
+ *
+ * 插件粒度按「能力域」切，不按工具切：fetch 插件带 fetch_url，crawl 插件带
+ * extract_links + fetch_many（并且依赖 fetch），search 插件带 websearch。
+ * 这样 preset 只写能力名，具体工具由插件自己决定，新增工具不用改 preset。
+ */
+import { echoTool, extractLinksTool, fetchManyTool, fetchUrlTool, webSearchTool } from "../../tools/index.js";
+import type { Plugin, Preset } from "./types.js";
+
+export const echoPlugin: Plugin = {
+  id: "echo",
+  title: "回声",
+  description: "链路自检用的最小工具",
+  tools: () => [echoTool],
+};
+
+export const fetchPlugin: Plugin = {
+  id: "fetch",
+  title: "抓取",
+  description: "抓单个页面，返回正文或原始 HTML",
+  tools: () => [fetchUrlTool],
+};
+
+export const crawlPlugin: Plugin = {
+  id: "crawl",
+  title: "爬取",
+  description: "抽链接 + 并发批量抓取",
+  requires: ["fetch"],
+  tools: () => [extractLinksTool, fetchManyTool],
+};
+
+export const searchPlugin: Plugin = {
+  id: "search",
+  title: "联网搜索",
+  description: "websearch：tavily / bing / duckduckgo 三后端，auto 自动降级",
+  tools: () => [webSearchTool],
+};
+
+export function builtinPlugins(): Plugin[] {
+  return [echoPlugin, fetchPlugin, crawlPlugin, searchPlugin];
+}
+
+/** 工具协议说明：所有 preset 共用，只把当前启用的工具名嵌进去 */
+export function systemPromptFor(toolNames: readonly string[]): string {
+  return [
+    "你是 agent-harness 里的执行代理，运行在终端 TUI 中。",
+    "可用工具：" + toolNames.join("、") + "。",
+    "需要调用工具时，单独输出一行（不要放进代码块）：",
+    'TOOL: {"name":"工具名","args":{...}}',
+    "收到「工具结果」后，用自然语言给出最终答复，不要再输出 TOOL 行。",
+    "搜索类问题优先调用 websearch；拿到结果后引用标题与链接，不要编造。",
+  ].join("\n");
+}
+
+export const PRESETS: Preset[] = [
+  {
+    id: "basic",
+    title: "最小链路",
+    description: "只有 echo，用于验证 session → agent-loop → tools 通路",
+    model: "deepseek-chat",
+    plugins: ["echo"],
+    maxSteps: 2,
+    systemPrompt: systemPromptFor(["echo"]),
+  },
+  {
+    id: "research",
+    title: "联网研究",
+    description: "websearch + fetch_url：先搜再读，适合问答与资料整理",
+    model: "deepseek-chat",
+    plugins: ["search", "fetch"],
+    maxSteps: 5,
+    systemPrompt: systemPromptFor(["websearch", "fetch_url"]),
+  },
+  {
+    id: "crawl",
+    title: "站点抓取",
+    description: "fetch → extract_links → fetch_many 的抓取闭环（插件依赖会自动展开）",
+    model: "deepseek-chat",
+    plugins: ["crawl"],
+    maxSteps: 5,
+    systemPrompt: systemPromptFor(["fetch_url", "extract_links", "fetch_many"]),
+  },
+  {
+    id: "all",
+    title: "全量能力",
+    description: "所有内置插件，工具名冲突会在激活时报错",
+    model: "deepseek-chat",
+    plugins: ["echo", "search", "crawl"],
+    maxSteps: 6,
+    systemPrompt: systemPromptFor(["echo", "websearch", "fetch_url", "extract_links", "fetch_many"]),
+  },
+];
+
+export function findPreset(id: string): Preset {
+  const preset = PRESETS.find((p) => p.id === id);
+  if (!preset) {
+    throw new Error(`未知 preset：${id}（可用：${PRESETS.map((p) => p.id).join(", ")}）`);
+  }
+  return preset;
+}

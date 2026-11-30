@@ -1,0 +1,310 @@
+/**
+ * 工具：websearch —— 联网搜索，后端可插拔。
+ *
+ * 支持三种后端：
+ *   tavily      需要 TAVILY_API_KEY（agent 专用搜索 API，返回结构化结果）
+ *   duckduckgo  免费，抓 html.duckduckgo.com 结果页
+ *   bing        免费，抓 cn.bing.com 结果页（duckduckgo 在部分网络不可达时的兜底）
+ *
+ * auto 模式按 tavily → bing → duckduckgo 依次尝试，第一个返回非空结果的胜出，
+ * 并把每次尝试的耗时与失败原因记进 attempts，便于在 TUI / 日志里看出降级路径。
+ */
+import type { ToolDefinition } from "./index.js";
+
+export type WebSearchProvider = "auto" | "tavily" | "duckduckgo" | "bing";
+
+export interface SearchResult {
+  title: string;
+  url: string;
+  snippet: string;
+}
+
+export interface ProviderAttempt {
+  provider: string;
+  ok: boolean;
+  ms: number;
+  results: number;
+  error?: string;
+}
+
+export interface WebSearchResult {
+  query: string;
+  provider: string;
+  results: SearchResult[];
+  tookMs: number;
+  attempts: ProviderAttempt[];
+}
+
+export interface WebSearchOptions {
+  provider?: WebSearchProvider;
+  limit?: number;
+  timeoutMs?: number;
+  tavilyApiKey?: string;
+  fetchImpl?: typeof fetch;
+  /** auto 模式的候选顺序，默认 ["tavily","bing","duckduckgo"] */
+  order?: Exclude<WebSearchProvider, "auto">[];
+}
+
+const DEFAULT_TIMEOUT_MS = 12_000;
+const DEFAULT_LIMIT = 5;
+const MAX_LIMIT = 10;
+const UA =
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+const DEFAULT_ORDER: Exclude<WebSearchProvider, "auto">[] = ["tavily", "bing", "duckduckgo"];
+
+const NAMED_ENTITIES: Record<string, string> = {
+  nbsp: " ",
+  ensp: " ",
+  emsp: " ",
+  thinsp: " ",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  amp: "&",
+  mdash: "—",
+  ndash: "–",
+  hellip: "…",
+  middot: "·",
+  ldquo: "“",
+  rdquo: "”",
+  lsquo: "‘",
+  rsquo: "’",
+  laquo: "«",
+  raquo: "»",
+};
+
+/** HTML 实体还原（命名实体查表 + 数字实体） */
+export function decodeEntities(input: string): string {
+  return input
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => safeCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec: string) => safeCodePoint(parseInt(dec, 10)))
+    .replace(/&([a-z][a-z0-9]*);/gi, (whole, name: string) => NAMED_ENTITIES[name.toLowerCase()] ?? whole);
+}
+
+function safeCodePoint(code: number): string {
+  if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff) return "";
+  try {
+    return String.fromCodePoint(code);
+  } catch {
+    return "";
+  }
+}
+
+/** 去标签 + 还原实体 + 折叠空白 */
+export function stripTags(html: string): string {
+  return decodeEntities(html.replace(/<[^>]*>/g, " "))
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** DuckDuckGo 的结果链接是 //duckduckgo.com/l/?uddg=<encoded>，这里还原成真实地址 */
+export function unwrapDuckDuckGoLink(href: string): string {
+  const raw = href.startsWith("//") ? `https:${href}` : href;
+  try {
+    const url = new URL(raw, "https://duckduckgo.com");
+    const target = url.searchParams.get("uddg");
+    return target ? decodeURIComponent(target) : url.toString();
+  } catch {
+    return href;
+  }
+}
+
+/** 解析 duckduckgo html 结果页 */
+export function parseDuckDuckGo(html: string): SearchResult[] {
+  const anchors = [...html.matchAll(/<a\b([^>]*class="[^"]*result__a[^"]*"[^>]*)>([\s\S]*?)<\/a>/gi)];
+  const snippets = [...html.matchAll(/<a\b[^>]*class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/a>/gi)];
+
+  const results: SearchResult[] = [];
+  anchors.forEach((match, index) => {
+    const attrs = match[1] ?? "";
+    const href = /href="([^"]*)"/i.exec(attrs)?.[1] ?? "";
+    const title = stripTags(match[2] ?? "");
+    if (!href || !title) return;
+    const url = unwrapDuckDuckGoLink(href);
+    if (!/^https?:\/\//i.test(url)) return;
+    results.push({
+      title,
+      url,
+      snippet: stripTags(snippets[index]?.[1] ?? ""),
+    });
+  });
+  return results;
+}
+
+/** 解析 bing 结果页（cn.bing.com/search 服务端渲染的 b_algo 块） */
+export function parseBing(html: string): SearchResult[] {
+  const blocks = html.split(/<li class="b_algo"/i).slice(1);
+  const results: SearchResult[] = [];
+  for (const block of blocks) {
+    const anchor = /<h2[^>]*>[\s\S]*?<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i.exec(block);
+    if (!anchor) continue;
+    const url = decodeEntities(anchor[1] ?? "");
+    const title = stripTags(anchor[2] ?? "");
+    if (!/^https?:\/\//i.test(url) || !title) continue;
+    const paras = [...block.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)];
+    const snippet = paras.map((m) => stripTags(m[1] ?? "")).find((t) => t.length > 20) ?? "";
+    results.push({ title, url, snippet });
+  }
+  return results;
+}
+
+/** 解析 tavily 的 JSON 返回 */
+export function parseTavily(payload: unknown): SearchResult[] {
+  const list = (payload as { results?: unknown })?.results;
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((item) => {
+      const row = item as { title?: unknown; url?: unknown; content?: unknown };
+      return {
+        title: String(row.title ?? "").trim(),
+        url: String(row.url ?? "").trim(),
+        snippet: String(row.content ?? "").replace(/\s+/g, " ").trim(),
+      };
+    })
+    .filter((r) => r.title && /^https?:\/\//i.test(r.url));
+}
+
+function normalize(results: SearchResult[], limit: number): SearchResult[] {
+  const seen = new Set<string>();
+  const out: SearchResult[] = [];
+  for (const r of results) {
+    const key = r.url.replace(/[#?].*$/, "").replace(/\/+$/, "").toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(r);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+async function getHtml(url: string, timeoutMs: number, fetchImpl: typeof fetch): Promise<string> {
+  const response = await fetchImpl(url, {
+    redirect: "follow",
+    signal: AbortSignal.timeout(timeoutMs),
+    headers: {
+      "user-agent": UA,
+      accept: "text/html,application/xhtml+xml",
+      "accept-language": "zh-CN,zh;q=0.9,en;q=0.8",
+    },
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.text();
+}
+
+async function runProvider(
+  provider: Exclude<WebSearchProvider, "auto">,
+  query: string,
+  options: Required<Pick<WebSearchOptions, "limit" | "timeoutMs">> & {
+    tavilyApiKey?: string;
+    fetchImpl: typeof fetch;
+  },
+): Promise<SearchResult[]> {
+  if (provider === "tavily") {
+    if (!options.tavilyApiKey) throw new Error("缺少 TAVILY_API_KEY");
+    const response = await options.fetchImpl("https://api.tavily.com/search", {
+      method: "POST",
+      signal: AbortSignal.timeout(options.timeoutMs),
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        api_key: options.tavilyApiKey,
+        query,
+        max_results: options.limit,
+        search_depth: "basic",
+        include_answer: false,
+      }),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return parseTavily(await response.json());
+  }
+
+  if (provider === "duckduckgo") {
+    const html = await getHtml(
+      `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`,
+      options.timeoutMs,
+      options.fetchImpl,
+    );
+    return parseDuckDuckGo(html);
+  }
+
+  const html = await getHtml(
+    `https://cn.bing.com/search?q=${encodeURIComponent(query)}&setlang=zh-CN`,
+    options.timeoutMs,
+    options.fetchImpl,
+  );
+  return parseBing(html);
+}
+
+/** 主入口：按 provider / auto 顺序搜索，返回首个非空结果集 */
+export async function webSearch(query: string, options: WebSearchOptions = {}): Promise<WebSearchResult> {
+  const trimmed = query.trim();
+  if (!trimmed) throw new Error("query 不能为空");
+
+  const limit = Math.min(MAX_LIMIT, Math.max(1, Math.trunc(options.limit ?? DEFAULT_LIMIT)));
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const provider = options.provider ?? "auto";
+  const candidates: Exclude<WebSearchProvider, "auto">[] =
+    provider === "auto" ? (options.order ?? DEFAULT_ORDER) : [provider];
+
+  const startedAt = Date.now();
+  const attempts: ProviderAttempt[] = [];
+
+  for (const candidate of candidates) {
+    const t0 = Date.now();
+    try {
+      const raw = await runProvider(candidate, trimmed, {
+        limit,
+        timeoutMs,
+        tavilyApiKey: options.tavilyApiKey,
+        fetchImpl,
+      });
+      const results = normalize(raw, limit);
+      attempts.push({ provider: candidate, ok: results.length > 0, ms: Date.now() - t0, results: results.length });
+      if (results.length > 0) {
+        return { query: trimmed, provider: candidate, results, tookMs: Date.now() - startedAt, attempts };
+      }
+      const last = attempts[attempts.length - 1];
+      if (last) last.error = "no results";
+    } catch (error) {
+      attempts.push({
+        provider: candidate,
+        ok: false,
+        ms: Date.now() - t0,
+        results: 0,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  const detail = attempts.map((a) => `${a.provider}(${a.error ?? "empty"}, ${a.ms}ms)`).join("; ");
+  throw new Error(`websearch 全部后端失败：${detail}`);
+}
+
+/** 工具封装：输出给模型的文本形态 */
+export const webSearchTool: ToolDefinition = {
+  name: "websearch",
+  description: "联网搜索，参数 query（必填）、limit(1-10)、provider(auto|tavily|duckduckgo|bing)",
+  async run(args) {
+    const query = String(args.query ?? "");
+    const limit = Number(args.limit ?? DEFAULT_LIMIT);
+    const provider = String(args.provider ?? "auto") as WebSearchProvider;
+
+    const result = await webSearch(query, {
+      limit: Number.isFinite(limit) ? limit : DEFAULT_LIMIT,
+      provider,
+      tavilyApiKey: process.env.TAVILY_API_KEY,
+    });
+
+    const head = `provider: ${result.provider} · ${result.results.length} 条 · ${result.tookMs}ms`;
+    const trail =
+      result.attempts.length > 1
+        ? `attempts: ${result.attempts.map((a) => `${a.provider}:${a.ok ? "ok" : a.error ?? "empty"}`).join(" → ")}`
+        : "";
+    const body = result.results.map(
+      (r, i) => `${i + 1}. ${r.title}\n   ${r.url}\n   ${r.snippet}`,
+    );
+
+    return [head, trail, "", ...body].filter((line, i) => line !== "" || i === 2).join("\n");
+  },
+};
