@@ -67,7 +67,7 @@ const padTo = (s: string, w: number) => s + " ".repeat(Math.max(0, w - displayWi
  * 启动信息卡：仿 dsh 风格的边框卡片，展示助手名 / 会话 / 模型 / 目录 / 预设。
  * rows: [标签, 值]（均为纯文本，颜色由本函数统一添加）。
  */
-const CARD_TITLE = "星期五 · agent-harness chat";
+const CARD_TITLE = "agent-harness chat";
 function renderCard(rows: Array<[string, string]>): string[] {
   const labelW = Math.max(...rows.map(([l]) => displayWidth(l)));
   const valueW = Math.max(...rows.map(([, v]) => displayWidth(v)));
@@ -115,12 +115,11 @@ export async function runChat(options: ChatOptions = {}): Promise<void> {
 
   const home = process.env.HOME ?? "";
   const cwd = process.cwd().startsWith(home) ? `~${process.cwd().slice(home.length)}` : process.cwd();
-  const sessionId = session.id.replace(/^chat-/, "").slice(0, 8);
   const tools = agent.tools.list().map((t) => t.name);
 
   // ── 启动信息卡 ──────────────────────────────────────────────
   for (const line of renderCard([
-    ["会话", sessionId],
+    ["会话", "星期五"],
     ["模型", `${model} @ ${baseUrl.replace(/^https?:\/\//, "")}`],
     ["目录", cwd],
     ["预设", `${presetId}${tools.length > 0 ? ` (${tools.join(" / ")})` : ""}`],
