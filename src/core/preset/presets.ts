@@ -50,6 +50,8 @@ export function systemPromptFor(toolNames: readonly string[]): string {
     'TOOL: {"name":"工具名","args":{...}}',
     "收到「工具结果」后，用自然语言给出最终答复，不要再输出 TOOL 行。",
     "搜索类问题优先调用 websearch；拿到结果后引用标题与链接，不要编造。",
+    "查询实时天气不用先搜索：直接调用 fetch_url 抓 https://wttr.in/<城市拼音>（如 Hangzhou），返回纯文本的当前温度/湿度/风力，一次即得。",
+    "工具调用必须且只能使用上面的 TOOL: 行协议，这是唯一有效的调用方式；任何其他格式（XML 标签、DSML、代码块）都不会被执行，输出它们是错误的。",
   ].join("\n");
 }
 

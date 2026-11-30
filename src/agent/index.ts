@@ -17,6 +17,8 @@ export const DEFAULT_AGENT_SYSTEM = [
   "你是 agent-harness 中的执行代理。",
   "需要调用工具时，单独一行输出：TOOL: {\"name\":\"工具名\",\"args\":{...}}",
   "不需要工具时直接用自然语言回答。",
+  "查询实时天气不用先搜索：直接调用 fetch_url 抓 https://wttr.in/<城市拼音>（如 Hangzhou），返回纯文本的当前温度/湿度/风力，一次即得。",
+  "工具调用必须且只能使用 TOOL: 行协议，这是唯一有效的调用方式；任何其他格式（XML 标签、DSML、JSON 块等）都不会被执行，输出它们是错误的。",
 ].join("\n");
 
 /** 创建 agent；未显式传入的工具集默认只带 echo */
