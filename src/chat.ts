@@ -64,18 +64,19 @@ function displayWidth(s: string): number {
 const padTo = (s: string, w: number) => s + " ".repeat(Math.max(0, w - displayWidth(s)));
 
 /**
- * 启动信息卡：仿 dsh 风格的边框卡片，展示会话 / 模型 / 目录 / 预设。
+ * 启动信息卡：仿 dsh 风格的边框卡片，展示助手名 / 会话 / 模型 / 目录 / 预设。
  * rows: [标签, 值]（均为纯文本，颜色由本函数统一添加）。
  */
+const CARD_TITLE = "星期五 · agent-harness chat";
 function renderCard(rows: Array<[string, string]>): string[] {
   const labelW = Math.max(...rows.map(([l]) => displayWidth(l)));
   const valueW = Math.max(...rows.map(([, v]) => displayWidth(v)));
-  const titleW = displayWidth("agent-harness chat");
+  const titleW = displayWidth(CARD_TITLE);
   const inner = Math.max(labelW + 1 + valueW, titleW) + 2;
   const lines: string[] = [];
   const edge = "─".repeat(inner);
   lines.push(`${C.cyan}╭─${edge}─╮${C.reset}`);
-  lines.push(`${C.cyan}│${C.reset} ${C.bold}${C.cyan}${padTo("agent-harness chat", inner)}${C.reset} ${C.cyan}│${C.reset}`);
+  lines.push(`${C.cyan}│${C.reset} ${C.bold}${C.cyan}${padTo(CARD_TITLE, inner)}${C.reset} ${C.cyan}│${C.reset}`);
   lines.push(`${C.cyan}├─${edge}─┤${C.reset}`);
   for (const [label, value] of rows) {
     const lp = padTo(label, labelW);

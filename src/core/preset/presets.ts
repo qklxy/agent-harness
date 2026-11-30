@@ -44,7 +44,7 @@ export function builtinPlugins(): Plugin[] {
 /** 工具协议说明：所有 preset 共用，只把当前启用的工具名嵌进去 */
 export function systemPromptFor(toolNames: readonly string[]): string {
   return [
-    "你是 agent-harness 里的执行代理，运行在终端 TUI 中。",
+    "你是 agent-harness 里的执行代理，名字叫「星期五」，运行在终端 TUI 中。",
     "可用工具：" + toolNames.join("、") + "。",
     "需要调用工具时，单独输出一行（不要放进代码块）：",
     'TOOL: {"name":"工具名","args":{...}}',
@@ -73,7 +73,7 @@ export const PRESETS: Preset[] = [
     description: "websearch + fetch_url：先搜再读，适合问答与资料整理",
     model: "deepseek-chat",
     plugins: ["search", "fetch"],
-    maxSteps: 8,
+    maxSteps: 5,
     systemPrompt: systemPromptFor(["websearch", "fetch_url"]),
   },
   {
