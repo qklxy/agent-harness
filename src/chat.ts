@@ -6,7 +6,7 @@
  *   agent-harness chat "初始问题"          启动后立即回答一个问题，再进入交互
  *   agent-harness chat --preset research   指定 preset（默认 research）
  *
- * 会话跨问题保持（多轮记忆）；/preset /tools /reset /help 为内置命令；
+ * 会话跨问题保持（多轮记忆）；/preset /tools /model /history /reset /help 为内置命令；
  * exit / quit / Ctrl+D 退出。stdin 非 TTY（管道）时同样可用，方便脚本化演示。
  */
 import * as readline from "node:readline";
@@ -42,6 +42,50 @@ async function typeOut(text: string): Promise<void> {
   process.stdout.write("\n");
 }
 
+/** 计算终端显示宽度：CJK 等宽字符按 2 列计，其余按 1 列 */
+function displayWidth(s: string): number {
+  let w = 0;
+  for (const ch of s) {
+    const code = ch.codePointAt(0) ?? 0;
+    const wide =
+      (code >= 0x1100 && code <= 0x115f) ||
+      (code >= 0x2e80 && code <= 0xa4cf) ||
+      (code >= 0xac00 && code <= 0xd7a3) ||
+      (code >= 0xf900 && code <= 0xfaff) ||
+      (code >= 0xfe30 && code <= 0xfe4f) ||
+      (code >= 0xff00 && code <= 0xff60) ||
+      (code >= 0xffe0 && code <= 0xffe6);
+    w += wide ? 2 : 1;
+  }
+  return w;
+}
+
+/** 右侧补空格到目标显示宽度（输入必须是去色后的纯文本） */
+const padTo = (s: string, w: number) => s + " ".repeat(Math.max(0, w - displayWidth(s)));
+
+/**
+ * 启动信息卡：仿 dsh 风格的边框卡片，展示会话 / 模型 / 目录 / 预设。
+ * rows: [标签, 值]（均为纯文本，颜色由本函数统一添加）。
+ */
+function renderCard(rows: Array<[string, string]>): string[] {
+  const labelW = Math.max(...rows.map(([l]) => displayWidth(l)));
+  const valueW = Math.max(...rows.map(([, v]) => displayWidth(v)));
+  const titleW = displayWidth("agent-harness chat");
+  const inner = Math.max(labelW + 1 + valueW, titleW) + 2;
+  const lines: string[] = [];
+  const edge = "─".repeat(inner);
+  lines.push(`${C.cyan}╭─${edge}─╮${C.reset}`);
+  lines.push(`${C.cyan}│${C.reset} ${C.bold}${C.cyan}${padTo("agent-harness chat", inner)}${C.reset} ${C.cyan}│${C.reset}`);
+  lines.push(`${C.cyan}├─${edge}─┤${C.reset}`);
+  for (const [label, value] of rows) {
+    const lp = padTo(label, labelW);
+    const vp = padTo(value, valueW);
+    lines.push(`${C.cyan}│${C.reset} ${C.cyan}${lp}${C.reset} ${vp} ${C.cyan}│${C.reset}`);
+  }
+  lines.push(`${C.cyan}╰─${edge}─╯${C.reset}`);
+  return lines;
+}
+
 export interface ChatOptions {
   presetId?: string;
   model?: string;
@@ -59,21 +103,37 @@ export async function runChat(options: ChatOptions = {}): Promise<void> {
   }
 
   const baseUrl = options.baseUrl ?? process.env.DEEPSEEK_BASE_URL ?? "https://api.deepseek.com";
-  const model = options.model ?? process.env.DEEPSEEK_MODEL ?? "deepseek-chat";
-  const client = new CodexClient({ baseUrl, apiKey, model, timeoutMs: 90_000, maxRetries: 1 });
-  const llm = new ToolMessageAdapter(client);
+  let model = options.model ?? process.env.DEEPSEEK_MODEL ?? "deepseek-chat";
+  let client = new CodexClient({ baseUrl, apiKey, model, timeoutMs: 90_000, maxRetries: 1 });
+  let llm = new ToolMessageAdapter(client);
   const manager: PluginManager = createDefaultPluginManager();
 
   let presetId = options.presetId ?? process.env.AGENT_PRESET ?? "research";
   let agent: AgentSpec = manager.createAgent(findPreset(presetId));
   let session: Session = createSession({ id: `chat-${Date.now().toString(36)}` });
 
-  const label = `${model} @ ${baseUrl.replace(/^https?:\/\//, "")}`;
-  console.log(`${C.bold}${C.cyan}agent-harness chat${C.reset} ${C.dim}· preset ${presetId} · ${label}${C.reset}`);
+  const home = process.env.HOME ?? "";
+  const cwd = process.cwd().startsWith(home) ? `~${process.cwd().slice(home.length)}` : process.cwd();
+  const sessionId = session.id.replace(/^chat-/, "").slice(0, 8);
   const tools = agent.tools.list().map((t) => t.name);
-  console.log(`${C.dim}工具: ${tools.join(" / ") || "(无)"}${C.reset}`);
-  console.log(`${C.dim}输入问题回车发送；/preset <id> 换预设；/tools 看工具；/reset 清空会话；exit 退出${C.reset}`);
+
+  // ── 启动信息卡 ──────────────────────────────────────────────
+  for (const line of renderCard([
+    ["会话", sessionId],
+    ["模型", `${model} @ ${baseUrl.replace(/^https?:\/\//, "")}`],
+    ["目录", cwd],
+    ["预设", `${presetId}${tools.length > 0 ? ` (${tools.join(" / ")})` : ""}`],
+  ])) {
+    console.log(line);
+  }
+  console.log(
+    `  ${C.cyan}/help${C.reset} 命令  ${C.cyan}/model${C.reset} 模型  ${C.cyan}/history${C.reset} 历史  ${C.cyan}/tools${C.reset} 工具  ${C.cyan}/reset${C.reset} 清空`,
+  );
+  console.log(`  ${C.dim}Ctrl+C 取消 · 输入问题回车发送 · exit 退出${C.reset}`);
   console.log();
+
+  /** 本会话的提问历史（/history 查看） */
+  const history: string[] = [];
 
   /** 处理一轮提问：跑 agent-loop，实时打印工具调用，最终回答逐段输出 */
   const ask = async (question: string): Promise<void> => {
@@ -82,8 +142,8 @@ export async function runChat(options: ChatOptions = {}): Promise<void> {
       { agent, session, llm },
       (event) => {
         if (event.type === "tool-invoked") {
-          const mark = event.ok ? "✓" : "✗";
-          console.log(`  ${C.yellow}⚙ ${event.name} ${mark}${C.reset}`);
+          const mark = event.ok ? `${C.green}✓${C.reset}` : `${C.red}✗${C.reset}`;
+          console.log(`  ${C.yellow}⚙ ${event.name}${C.reset} ${mark}`);
         } else if (event.type === "stopped" && event.reason === "max-steps") {
           console.log(`  ${C.red}(达到步数上限，强制收敛)${C.reset}`);
         }
@@ -113,7 +173,9 @@ export async function runChat(options: ChatOptions = {}): Promise<void> {
 
     if (text === "exit" || text === "quit") return false;
     if (text === "/help") {
-      console.log(`${C.dim}/preset <id> 换预设 · /tools 列工具 · /reset 清空会话 · exit 退出${C.reset}`);
+      console.log(
+        `${C.dim}${C.cyan}/preset <id>${C.reset}${C.dim} 换预设 · ${C.cyan}/model [名称]${C.reset}${C.dim} 查看/切模型 · ${C.cyan}/history${C.reset}${C.dim} 历史 · ${C.cyan}/tools${C.reset}${C.dim} 工具 · ${C.cyan}/reset${C.reset}${C.dim} 清空 · ${C.cyan}exit${C.reset}${C.dim} 退出${C.reset}`,
+      );
       return true;
     }
     if (text === "/tools") {
@@ -122,8 +184,36 @@ export async function runChat(options: ChatOptions = {}): Promise<void> {
       }
       return true;
     }
+    if (text === "/history") {
+      if (history.length === 0) {
+        console.log(`${C.dim}(本会话还没有提问)${C.reset}`);
+      } else {
+        history.slice(-10).forEach((q, i) => {
+          console.log(`  ${C.dim}${String(history.slice(-10).length - i).padStart(2, " ")}. ${q}${C.reset}`);
+        });
+      }
+      return true;
+    }
+    if (text === "/model") {
+      console.log(`${C.dim}当前模型: ${C.reset}${C.cyan}${model}${C.reset}${C.dim} @ ${baseUrl.replace(/^https?:\/\//, "")}${C.reset}`);
+      console.log(`${C.dim}切换: /model <名称>（如 /model deepseek-reasoner）${C.reset}`);
+      return true;
+    }
+    if (text.startsWith("/model ")) {
+      const next = text.slice("/model ".length).trim();
+      try {
+        client = new CodexClient({ baseUrl, apiKey, model: next, timeoutMs: 90_000, maxRetries: 1 });
+        llm = new ToolMessageAdapter(client);
+        model = next;
+        console.log(`${C.dim}模型已切换 → ${C.reset}${C.cyan}${model}${C.reset}`);
+      } catch (error) {
+        console.log(`${C.red}切换失败: ${(error as Error).message}${C.reset}`);
+      }
+      return true;
+    }
     if (text === "/reset") {
       session = createSession({ id: `chat-${Date.now().toString(36)}` });
+      history.length = 0;
       console.log(`${C.dim}会话已清空${C.reset}`);
       return true;
     }
@@ -137,6 +227,7 @@ export async function runChat(options: ChatOptions = {}): Promise<void> {
       return true;
     }
 
+    history.push(text);
     try {
       await ask(text);
     } catch (error) {
