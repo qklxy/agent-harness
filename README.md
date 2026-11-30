@@ -131,6 +131,20 @@ research   联网研究
 
 ## TUI
 
+### 命令行聊天（chat）
+
+`npm run chat` 是普通滚动终端里的多轮聊天入口（非全屏），适合演示与答辩：
+
+```bash
+npm run chat                          # 交互式，多轮记忆
+npm run chat "搜索 Python 3.13 新特性"  # 启动即回答一个问题
+npm run chat --preset crawler          # 切换 preset
+```
+
+每轮回答会实时打印工具调用（`⚙ websearch ✓` → `⚙ fetch_url ✓`），最终回复带来源链接；
+内置 `/preset` `/tools` `/reset` `/help`，`exit` 退出。会话在同一进程内跨问题保持，
+适合现场连续追问。stdin 非 TTY（管道）也可用，便于脚本化演示。
+
 `npm run tui` 进入全屏界面：顶部标题栏、中间对话流、底部状态栏与输入行。
 不依赖 ink / blessed，全部用 ANSI 转义序列手写；中文按「显示宽度 2 列」折行，所以不会错位。
 
@@ -153,6 +167,7 @@ npm test              # 6 套测试（本地 mock，不依赖外网）
 npm run demo          # 离线跑通 session → agent-loop → tools，不需要密钥
 npm run cli -- tools  # 列出工具
 npm run cli -- search "Python 3.13 新特性"
+npm run chat          # 命令行多轮聊天（演示/答辩入口，需要 DEEPSEEK_API_KEY）
 npm run tui           # 全屏 TUI（需要 DEEPSEEK_API_KEY）
 npm run build         # 产出 dist/，含可执行 bin
 ```

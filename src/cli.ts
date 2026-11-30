@@ -23,6 +23,7 @@ function usage(): string {
     "  agent-harness search <query>       联网搜索（tavily → bing → duckduckgo 自动降级）",
     "  agent-harness presets              列出 preset 与插件展开顺序",
     "  agent-harness crawl <url>          抓取页面并抽取链接（fetch_url → extract_links）",
+    "  agent-harness chat [问题] [--preset id]  命令行多轮聊天（答辩演示入口）",
     "  agent-harness tui [--preset id]    启动全屏 TUI",
     "  agent-harness --version            查看版本",
   ].join("\n");
@@ -97,6 +98,17 @@ async function main(): Promise<void> {
     const links = await registry.invoke("extract_links", { html: page.output, baseUrl: url, limit: 10 });
     console.log("\n前 10 条链接：");
     console.log(links.output);
+    return;
+  }
+
+  if (command === "chat") {
+    const presetArg = rest.indexOf("--preset");
+    const presetId = presetArg >= 0 ? rest[presetArg + 1] : undefined;
+    const keepFrom = presetArg >= 0 ? 2 : 0;
+    const question = rest.slice(keepFrom).join(" ").trim() || undefined;
+    if (presetId) findPreset(presetId);
+    const { runChat } = await import("./chat.js");
+    await runChat({ presetId, initialQuestion: question });
     return;
   }
 

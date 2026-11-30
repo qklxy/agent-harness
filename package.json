@@ -1,6 +1,6 @@
 {
   "name": "agent-harness",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Minimal agent harness: session management + LLM service integration + tool layer + preset plugins + TUI",
   "type": "module",
   "main": "dist/index.js",
@@ -16,6 +16,7 @@
     "test": "tsx test/session.test.ts && tsx test/agent-loop.test.ts && tsx test/tools.test.ts && tsx test/websearch.test.ts && tsx test/preset.test.ts && tsx test/codex-client.test.ts",
     "demo": "tsx src/demo.ts",
     "cli": "tsx src/cli.ts",
+    "chat": "tsx src/cli.ts chat",
     "tui": "tsx src/tui/main.ts",
     "start": "tsx src/index.ts"
   },
@@ -26,7 +27,8 @@
     "codex",
     "sse",
     "tui",
-    "websearch"
+    "websearch",
+    "chat"
   ],
   "license": "MIT",
   "engines": {
