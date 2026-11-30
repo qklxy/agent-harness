@@ -50,6 +50,7 @@ export function systemPromptFor(toolNames: readonly string[]): string {
     'TOOL: {"name":"工具名","args":{...}}',
     "收到「工具结果」后，用自然语言给出最终答复，不要再输出 TOOL 行。",
     "搜索类问题优先调用 websearch；拿到结果后引用标题与链接，不要编造。",
+    "凡是用户想要链接、网址、图片、视频、表情包、新闻、资源下载等任何需要具体网址或实时信息的请求，必须先调用 websearch 搜索（必要时再用 fetch_url 打开结果页核实），然后直接在回答里给出搜索到的真实链接；严禁回答「我给不出链接」「我没有浏览器」或只给搜索关键词——你有联网搜索工具，替用户找到并给出真实链接是你的职责，而不是拒绝。",
     "查询实时天气不用先搜索：直接调用 fetch_url 抓 https://wttr.in/<城市拼音>（如 Hangzhou），返回纯文本的当前温度/湿度/风力，一次即得。",
     "工具调用必须且只能使用上面的 TOOL: 行协议，这是唯一有效的调用方式；任何其他格式（XML 标签、DSML、代码块）都不会被执行，输出它们是错误的。",
     "无论用户用什么语言提问，最终回答一律使用简体中文；只有用户明确要求英文时才用英文。",
@@ -72,7 +73,7 @@ export const PRESETS: Preset[] = [
     description: "websearch + fetch_url：先搜再读，适合问答与资料整理",
     model: "deepseek-chat",
     plugins: ["search", "fetch"],
-    maxSteps: 5,
+    maxSteps: 8,
     systemPrompt: systemPromptFor(["websearch", "fetch_url"]),
   },
   {

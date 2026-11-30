@@ -149,7 +149,15 @@ export async function runChat(options: ChatOptions = {}): Promise<void> {
         }
       },
     );
-    await typeOut(`${C.green}${result.reply}${C.reset}`);
+    // 收敛被强制截断时，模型可能漏出原始 TOOL 行——过滤掉，避免协议泄漏到界面
+    const clean = result.reply
+      .split("\n")
+      .filter((l) => !l.trim().startsWith("TOOL:"))
+      .join("\n")
+      .trim();
+    const reply =
+      clean.length > 0 ? clean : "（这一轮步骤达到上限，没来得及整理完整回答。可以输入 /reset 后换个问法再试。）";
+    await typeOut(`${C.green}${reply}${C.reset}`);
     console.log();
   };
 
