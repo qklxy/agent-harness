@@ -6,10 +6,13 @@
  *   agent-harness chat "初始问题"          启动后立即回答一个问题，再进入交互
  *   agent-harness chat --preset research   指定 preset（默认 research）
  *
- * 会话跨问题保持（多轮记忆）；/preset /tools /model /history /reset /help 为内置命令；
+ * 会话跨问题保持（多轮记忆）；/preset /tools /model /history /logo /reset /help 为内置命令；
  * exit / quit / Ctrl+D 退出。stdin 非 TTY（管道）时同样可用，方便脚本化演示。
  */
 import * as readline from "node:readline";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { appendMessage, createSession } from "./core/session/index.js";
 import type { Session } from "./core/session/types.js";
 import { createDefaultPluginManager } from "./core/preset/index.js";
@@ -40,6 +43,25 @@ async function typeOut(text: string): Promise<void> {
     await sleep(8);
   }
   process.stdout.write("\n");
+}
+
+/** 头像字符画（assets/friday.ans，由 chafa 生成的真彩色方块画）的可选路径 */
+function resolveLogoPath(): string | null {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const candidates = [join(here, "..", "assets", "friday.ans"), join(process.cwd(), "assets", "friday.ans")];
+  return candidates.find((p) => existsSync(p)) ?? null;
+}
+
+/** 打印头像：抹掉 chafa 写的光标隐藏序列，结尾补 reset，避免污染后续输出的配色 */
+function printLogo(): void {
+  const path = resolveLogoPath();
+  if (!path) {
+    console.log(`${C.dim}（没找到 assets/friday.ans，可用 chafa friday.jpg > assets/friday.ans 重新生成）${C.reset}`);
+    return;
+  }
+  const art = readFileSync(path, "utf8").replace(/\x1b\[\?25[lh]/g, "");
+  process.stdout.write(`${C.reset}${art}${C.reset}`);
+  console.log();
 }
 
 /** 计算终端显示宽度：CJK 等宽字符按 2 列计，其余按 1 列 */
@@ -128,7 +150,7 @@ export async function runChat(options: ChatOptions = {}): Promise<void> {
     console.log(line);
   }
   console.log(
-    `  ${C.cyan}/help${C.reset} 命令  ${C.cyan}/model${C.reset} 模型  ${C.cyan}/history${C.reset} 历史  ${C.cyan}/tools${C.reset} 工具  ${C.cyan}/reset${C.reset} 清空`,
+    `  ${C.cyan}/help${C.reset} 命令  ${C.cyan}/model${C.reset} 模型  ${C.cyan}/history${C.reset} 历史  ${C.cyan}/tools${C.reset} 工具  ${C.cyan}/logo${C.reset} 头像  ${C.cyan}/reset${C.reset} 清空`,
   );
   console.log(`  ${C.dim}Ctrl+C 取消 · 输入问题回车发送 · exit 退出${C.reset}`);
   console.log();
@@ -183,8 +205,12 @@ export async function runChat(options: ChatOptions = {}): Promise<void> {
     if (text === "exit" || text === "quit") return false;
     if (text === "/help") {
       console.log(
-        `${C.dim}${C.cyan}/preset <id>${C.reset}${C.dim} 换预设 · ${C.cyan}/model [名称]${C.reset}${C.dim} 查看/切模型 · ${C.cyan}/history${C.reset}${C.dim} 历史 · ${C.cyan}/tools${C.reset}${C.dim} 工具 · ${C.cyan}/reset${C.reset}${C.dim} 清空 · ${C.cyan}exit${C.reset}${C.dim} 退出${C.reset}`,
+        `${C.dim}${C.cyan}/preset <id>${C.reset}${C.dim} 换预设 · ${C.cyan}/model [名称]${C.reset}${C.dim} 查看/切模型 · ${C.cyan}/history${C.reset}${C.dim} 历史 · ${C.cyan}/tools${C.reset}${C.dim} 工具 · ${C.cyan}/logo${C.reset}${C.dim} 头像字符画 · ${C.cyan}/reset${C.reset}${C.dim} 清空 · ${C.cyan}exit${C.reset}${C.dim} 退出${C.reset}`,
       );
+      return true;
+    }
+    if (text === "/logo" || text === "/img" || text === "/pic" || text === "/photo") {
+      printLogo();
       return true;
     }
     if (text === "/tools") {
