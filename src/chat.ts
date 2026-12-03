@@ -57,41 +57,12 @@ function readArt(path: string): string {
   return readFileSync(path, "utf8").replace(/\x1b\[\?25[lh]/g, "");
 }
 
-/** 去掉 ANSI 转义序列，用于计算字符画行的真实显示宽度 */
-const ANSI_RE = /\x1b\[[0-9;?]*[a-zA-Z]/g;
-
-/** 单行可见宽度（中文按 2 列） */
-function visibleWidth(s: string): number {
-  return displayWidth(s.replace(ANSI_RE, ""));
-}
-
-/**
- * 启动横幅：头像字符画与信息卡左右并排（头像在左、名片垂直居中）。
- * 并排后头像可以占满终端高度（20 行 ≈ 40px），比上下堆叠清晰一倍。
- */
-function printHero(cardLines: string[]): void {
+/** 启动时在名片上方打印的横幅头像（尺寸比 /logo 小，保证名片不被挤出屏幕） */
+function printBanner(): void {
   const path = resolveAsset("friday_banner.ans");
-  if (!path) {
-    for (const line of cardLines) console.log(line);
-    return;
-  }
-  const art = readArt(path).split("\n").filter((l) => l.trim().length > 0);
-  const artW = Math.max(...art.map((l) => visibleWidth(l)));
-  const gap = "  ";
-  const offset = Math.max(0, Math.floor((art.length - cardLines.length) / 2));
-  const rows = Math.max(art.length, cardLines.length + offset);
-  for (let i = 0; i < rows; i++) {
-    const artLine = art[i];
-    let left = "";
-    if (artLine) {
-      left = `${C.reset}${artLine}${C.reset}${" ".repeat(Math.max(0, artW - visibleWidth(artLine)))}${gap}`;
-    } else {
-      left = " ".repeat(artW + gap.length);
-    }
-    const cardLine = cardLines[i - offset];
-    if (cardLine === undefined) process.stdout.write(`${left}\n`);
-    else process.stdout.write(`${left}${cardLine}\n`);
-  }
+  if (!path) return;
+  process.stdout.write(`${C.reset}${readArt(path)}${C.reset}`);
+  console.log();
 }
 
 /** 打印 /logo 的大图头像 */
@@ -182,20 +153,17 @@ export async function runChat(options: ChatOptions = {}): Promise<void> {
   const tools = agent.tools.list().map((t) => t.name);
 
   // ── 启动横幅（头像字符画）──────────────���──────────────────────
-  // 头像与名片并排输出（见 printHero）
+  printBanner();
 
   // ── 启动信息卡 ──────────────────────────────────────────────
-  printHero(
-    renderCard([
-      ["会话", sessionId],
-      ["模型", model],
-      ["目录", cwd],
-      ["预设", presetId],
-    ]),
-  );
-  console.log(
-    `  ${C.dim}${model} @ ${baseUrl.replace(/^https?:\/\//, "")}${tools.length > 0 ? ` · ${tools.join(" / ")}` : ""}${C.reset}`,
-  );
+  for (const line of renderCard([
+    ["会话", sessionId],
+    ["模型", `${model} @ ${baseUrl.replace(/^https?:\/\//, "")}`],
+    ["目录", cwd],
+    ["预设", `${presetId}${tools.length > 0 ? ` (${tools.join(" / ")})` : ""}`],
+  ])) {
+    console.log(line);
+  }
   console.log(
     `  ${C.cyan}/help${C.reset} 命令  ${C.cyan}/model${C.reset} 模型  ${C.cyan}/history${C.reset} 历史  ${C.cyan}/tools${C.reset} 工具  ${C.cyan}/logo${C.reset} 头像  ${C.cyan}/reset${C.reset} 清空`,
   );
