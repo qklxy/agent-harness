@@ -45,22 +45,34 @@ async function typeOut(text: string): Promise<void> {
   process.stdout.write("\n");
 }
 
-/** 头像字符画（assets/friday.ans，由 chafa 生成的真彩色方块画）的可选路径 */
-function resolveLogoPath(): string | null {
+/** 头像字符画（assets/*.ans，由 chafa 生成的真彩色方块画）的可选路径 */
+function resolveAsset(name: string): string | null {
   const here = dirname(fileURLToPath(import.meta.url));
-  const candidates = [join(here, "..", "assets", "friday.ans"), join(process.cwd(), "assets", "friday.ans")];
+  const candidates = [join(here, "..", "assets", name), join(process.cwd(), "assets", name)];
   return candidates.find((p) => existsSync(p)) ?? null;
 }
 
-/** 打印头像：抹掉 chafa 写的光标隐藏序列，结尾补 reset，避免污染后续输出的配色 */
+/** 读取字符画并抹掉 chafa 写的光标隐藏序列，结尾补 reset，避免污染后续输出的配色 */
+function readArt(path: string): string {
+  return readFileSync(path, "utf8").replace(/\x1b\[\?25[lh]/g, "");
+}
+
+/** 启动时在名片上方打印的横幅头像（尺寸比 /logo 小，保证名片不被挤出屏幕） */
+function printBanner(): void {
+  const path = resolveAsset("friday_banner.ans");
+  if (!path) return;
+  process.stdout.write(`${C.reset}${readArt(path)}${C.reset}`);
+  console.log();
+}
+
+/** 打印 /logo 的大图头像 */
 function printLogo(): void {
-  const path = resolveLogoPath();
+  const path = resolveAsset("friday.ans");
   if (!path) {
     console.log(`${C.dim}（没找到 assets/friday.ans，可用 chafa friday.jpg > assets/friday.ans 重新生成）${C.reset}`);
     return;
   }
-  const art = readFileSync(path, "utf8").replace(/\x1b\[\?25[lh]/g, "");
-  process.stdout.write(`${C.reset}${art}${C.reset}`);
+  process.stdout.write(`${C.reset}${readArt(path)}${C.reset}`);
   console.log();
 }
 
@@ -139,6 +151,9 @@ export async function runChat(options: ChatOptions = {}): Promise<void> {
   const cwd = process.cwd().startsWith(home) ? `~${process.cwd().slice(home.length)}` : process.cwd();
   const sessionId = session.id.replace(/^chat-/, "").slice(0, 8);
   const tools = agent.tools.list().map((t) => t.name);
+
+  // ── 启动横幅（头像字符画）──────────────���──────────────────────
+  printBanner();
 
   // ── 启动信息卡 ──────────────────────────────────────────────
   for (const line of renderCard([
