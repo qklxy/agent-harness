@@ -1,17 +1,18 @@
 /**
  * 工具：websearch —— 联网搜索，后端可插拔。
  *
- * 支持三种后端：
+ * 支持四种后端：
  *   tavily      需要 TAVILY_API_KEY（agent 专用搜索 API，返回结构化结果）
+ *   so360       免费，抓 www.so.com 结果页（中文长尾词、二创/梗类内容命中率明显高于 bing）
  *   duckduckgo  免费，抓 html.duckduckgo.com 结果页
- *   bing        免费，抓 cn.bing.com 结果页（duckduckgo 在部分网络不可达时的兜底）
+ *   bing        免费，抓 cn.bing.com 结果页（中文短词容易被词典/百科释义占满）
  *
- * auto 模式按 tavily → bing → duckduckgo 依次尝试，第一个返回非空结果的胜出，
+ * auto 模式按 tavily → so360 → bing → duckduckgo 依次尝试，第一个返回非空结果的胜出，
  * 并把每次尝试的耗时与失败原因记进 attempts，便于在 TUI / 日志里看出降级路径。
  */
 import type { ToolDefinition } from "./index.js";
 
-export type WebSearchProvider = "auto" | "tavily" | "duckduckgo" | "bing";
+export type WebSearchProvider = "auto" | "tavily" | "duckduckgo" | "bing" | "so360";
 
 export interface SearchResult {
   title: string;
@@ -50,7 +51,7 @@ const DEFAULT_LIMIT = 5;
 const MAX_LIMIT = 10;
 const UA =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
-const DEFAULT_ORDER: Exclude<WebSearchProvider, "auto">[] = ["tavily", "bing", "duckduckgo"];
+const DEFAULT_ORDER: Exclude<WebSearchProvider, "auto">[] = ["tavily", "so360", "bing", "duckduckgo"];
 
 const NAMED_ENTITIES: Record<string, string> = {
   nbsp: " ",
@@ -149,6 +150,35 @@ export function parseBing(html: string): SearchResult[] {
   return results;
 }
 
+/** 解析 360 搜索结果页（www.so.com/s 的 res-list 块；标题 a 上带 data-mdurl 真实地址） */
+export function parseSo360(html: string): SearchResult[] {
+  const blocks = html.split(/<li class="res-list/i).slice(1);
+  const results: SearchResult[] = [];
+  for (const block of blocks) {
+    const anchor = /<h3[^>]*class="res-title[^"]*"[^>]*>[\s\S]*?<a\b([^>]*)>([\s\S]*?)<\/a>/i.exec(block);
+    if (!anchor) continue;
+    const attrs = anchor[1] ?? "";
+    const real = /data-mdurl="([^"]+)"/i.exec(attrs)?.[1];
+    const href = /href="([^"]+)"/i.exec(attrs)?.[1];
+    const url = decodeEntities(real ?? href ?? "");
+    const title = stripTags(anchor[2] ?? "");
+    if (!/^https?:\/\//i.test(url) || !title) continue;
+    // 过滤 360 自家的中间页 / 站内链接
+    try {
+      if (/(^|\.)so\.com$/i.test(new URL(url).hostname)) continue;
+    } catch {
+      continue;
+    }
+    const snippet =
+      /<span class="res-list-summary"[^>]*>([\s\S]*?)<\/span>/i.exec(block)?.[1] ??
+      /<p class="res-desc"[^>]*>([\s\S]*?)<\/p>/i.exec(block)?.[1] ??
+      /<div class="res-comm-con"[^>]*>([\s\S]*?)<\/div>/i.exec(block)?.[1] ??
+      "";
+    results.push({ title, url, snippet: stripTags(snippet).slice(0, 400) });
+  }
+  return results;
+}
+
 /** 解析 tavily 的 JSON 返回 */
 export function parseTavily(payload: unknown): SearchResult[] {
   const list = (payload as { results?: unknown })?.results;
@@ -218,6 +248,15 @@ async function runProvider(
     return parseTavily(await response.json());
   }
 
+  if (provider === "so360") {
+    const html = await getHtml(
+      `https://www.so.com/s?q=${encodeURIComponent(query)}`,
+      options.timeoutMs,
+      options.fetchImpl,
+    );
+    return parseSo360(html);
+  }
+
   if (provider === "duckduckgo") {
     const html = await getHtml(
       `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`,
@@ -284,7 +323,7 @@ export async function webSearch(query: string, options: WebSearchOptions = {}): 
 /** 工具封装：输出给模型的文本形态 */
 export const webSearchTool: ToolDefinition = {
   name: "websearch",
-  description: "联网搜索，参数 query（必填）、limit(1-10)、provider(auto|tavily|duckduckgo|bing)",
+  description: "联网搜索，参数 query（必填）、limit(1-10)、provider(auto|tavily|so360|bing|duckduckgo)",
   async run(args) {
     const query = String(args.query ?? "");
     const limit = Number(args.limit ?? DEFAULT_LIMIT);
@@ -294,7 +333,7 @@ export const webSearchTool: ToolDefinition = {
       limit: Number.isFinite(limit) ? limit : DEFAULT_LIMIT,
       provider,
       tavilyApiKey: process.env.TAVILY_API_KEY,
-      order: process.env.TAVILY_API_KEY ? undefined : ["bing", "duckduckgo"] as Exclude<WebSearchProvider, "auto">[],
+      order: process.env.TAVILY_API_KEY ? undefined : ["so360", "bing", "duckduckgo"] as Exclude<WebSearchProvider, "auto">[],
     });
 
     const head = `provider: ${result.provider} · ${result.results.length} 条 · ${result.tookMs}ms`;

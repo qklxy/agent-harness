@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import {
   parseBing,
   parseDuckDuckGo,
+  parseSo360,
   parseTavily,
   unwrapDuckDuckGoLink,
   webSearch,
@@ -48,8 +49,14 @@ const BING_HTML = `
 <div class="b_caption"><p>第二条结果的摘要文本，同样足够长用于测试。</p></div></li>
 </ol>`;
 
-const TAVILY_JSON = {
-  results: [
+const SO360_HTML = `
+<ul class="result">
+<li class="res-list" data-result-type="richsum"><h3   class="res-title"><a href="https://www.so.com/link?m=abc" data-mdurl="https://www.bilibili.com/video/BV1xx411c7mD" rel="noopener"><em>黄仁勋</em> 世界巡演 <em>AI</em> 视频二创合集</a></h3><div class='res-rich'><span class="res-list-summary" data-result-summary>UP 主用 AI 生成黄仁勋皮衣巡演，播放量很高。</span><p class="g-linkinfo"></p></div></li>
+<li class="res-list"><h3 class="res-title"><a href="https://www.so.com/link?m=def" data-mdurl="https://zhuanlan.zhihu.com/p/123456">知乎：如何评价黄仁勋 AI 二创</a></h3><div class="res-rich"><p class="res-desc">这是一段足够长的摘要，用来验证 res-desc 分支也能被解析出来。</p></div></li>
+<li class="res-list"><h3 class="res-title"><a href="https://www.so.com/link?m=xyz">360 自家中间页应被过滤</a></h3></li>
+</ul>`;
+
+const TAVILY_JSON = {  results: [
     { title: "Tavily A", url: "https://t.example.com/a", content: "alpha  content" },
     { title: "Tavily B", url: "https://t.example.com/b", content: "beta" },
   ],
@@ -90,15 +97,35 @@ async function main(): Promise<void> {
     assert.match(results[0]?.snippet ?? "", /摘要文本/);
   });
 
+  await check("so360 解析：data-mdurl 取真链、摘要两种分支、过滤自家中间页", () => {
+    const results = parseSo360(SO360_HTML);
+    assert.equal(results.length, 2);
+    assert.equal(results[0]?.url, "https://www.bilibili.com/video/BV1xx411c7mD");
+    assert.match(results[0]?.title ?? "", /黄仁勋 世界巡演 AI 视频二创合集/);
+    assert.match(results[0]?.snippet ?? "", /播放量很高/);
+    assert.match(results[1]?.snippet ?? "", /足够长的摘要/);
+  });
+
   await check("tavily 解析：过滤非法条目", () => {
     const results = parseTavily({ results: [...TAVILY_JSON.results, { title: "", url: "https://x" }] });
     assert.equal(results.length, 2);
     assert.equal(results[0]?.title, "Tavily A");
   });
 
+  await check("auto 命中 so360：默认顺序里 so360 先于 bing", async () => {
+    const result = await webSearch("黄仁勋 AI 视频", {
+      limit: 5,
+      fetchImpl: fakeFetch({ "www.so.com": () => new Response(SO360_HTML, { status: 200 }) }),
+    });
+    assert.equal(result.provider, "so360");
+    assert.equal(result.results.length, 2);
+    assert.equal(result.results[0]?.url, "https://www.bilibili.com/video/BV1xx411c7mD");
+  });
+
   await check("auto 降级：tavily 无 key → bing 命中", async () => {
     const result = await webSearch("测试", {
       limit: 5,
+      order: ["tavily", "bing", "duckduckgo"],
       fetchImpl: fakeFetch({ "cn.bing.com": () => new Response(BING_HTML, { status: 200 }) }),
     });
     assert.equal(result.provider, "bing");
@@ -111,14 +138,15 @@ async function main(): Promise<void> {
 
   await check("auto 降级：bing 500 → duckduckgo 命中", async () => {
     const result = await webSearch("测试", {
+      order: ["bing", "duckduckgo"],
       fetchImpl: fakeFetch({
         "cn.bing.com": () => new Response("boom", { status: 500 }),
         "html.duckduckgo.com": () => new Response(DDG_HTML, { status: 200 }),
       }),
     });
     assert.equal(result.provider, "duckduckgo");
-    assert.equal(result.attempts.length, 3);
-    assert.equal(result.attempts[1]?.error, "HTTP 500");
+    assert.equal(result.attempts.length, 2);
+    assert.equal(result.attempts[0]?.error, "HTTP 500");
   });
 
   await check("去重 + limit 生效，顺序保持", async () => {
