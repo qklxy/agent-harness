@@ -146,7 +146,7 @@ export function parseBing(html: string): SearchResult[] {
     const title = stripTags(anchor[2] ?? "");
     if (!/^https?:\/\//i.test(url) || !title) continue;
     const paras = [...block.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)];
-    const snippet = paras.map((m) => stripTags(m[1] ?? "")).find((t) => t.length > 20) ?? "";
+    const snippet = paras.map((m) => stripTags(m[1] ?? "")).find((t) => t.length > 20)?.slice(0, 240) ?? "";
     results.push({ title, url, snippet });
   }
   return results;
@@ -176,7 +176,7 @@ export function parseSo360(html: string): SearchResult[] {
       /<p class="res-desc"[^>]*>([\s\S]*?)<\/p>/i.exec(block)?.[1] ??
       /<div class="res-comm-con"[^>]*>([\s\S]*?)<\/div>/i.exec(block)?.[1] ??
       "";
-    results.push({ title, url, snippet: stripTags(snippet).slice(0, 400) });
+    results.push({ title, url, snippet: stripTags(snippet).slice(0, 240) });
   }
   return results;
 }
@@ -207,7 +207,7 @@ export function parseSo360Mobile(html: string): SearchResult[] {
       /<p[^>]*class="[^"]*summary[^"]*"[^>]*>([\s\S]*?)<\/p>/i.exec(block)?.[1] ??
       /<div[^>]*class="[^"]*summary[^"]*"[^>]*>([\s\S]*?)<\/div>/i.exec(block)?.[1] ??
       "";
-    results.push({ title, url, snippet: stripTags(snippet).slice(0, 400) });
+    results.push({ title, url, snippet: stripTags(snippet).slice(0, 240) });
   }
   return results;
 }

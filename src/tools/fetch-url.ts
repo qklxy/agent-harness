@@ -203,7 +203,7 @@ export const fetchUrlTool: ToolDefinition = {
     if (!/^https?:\/\//i.test(url)) {
       throw new Error("url 必须是 http(s) 绝对地址");
     }
-    const maxChars = Number(args.maxChars ?? 6000);
+    const maxChars = Number(args.maxChars ?? 4200);
     const format = String(args.format ?? "text");
     const query = String(args.query ?? "").trim();
 

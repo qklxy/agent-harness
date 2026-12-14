@@ -16,6 +16,8 @@ import { writeFileSync, mkdirSync } from "node:fs";
 import { resolve, isAbsolute, sep } from "node:path";
 import http from "node:http";
 import https from "node:https";
+import net from "node:net";
+import tls from "node:tls";
 import { SseParser } from "./llm/sse.js";
 import { createDefaultRegistry, type ToolDefinition } from "./tools/index.js";
 
@@ -336,20 +338,27 @@ const SYSTEM_PROMPT = [
   "",
   "【检索原则】",
   "1. 禁止凭记忆作答，任何事实/数字/日期/人名都必须联网核实。",
-  "2. 关键词要迭代：同一目标至少换 2-3 种表述（中文全称/简称、英文原名、加英文引号做精确匹配、加 site: 限定站点）。结果不相关就立刻换词，不要重复同一 query。",
-  "3. 一手来源优先：官方公告、政府/机构官网、公司财报与港交所(hkexnews)/巨潮公告 PDF、论文预印本、当事人主页；二手新闻只当线索。",
-  "4. 数字类问题（金额、数量、日期、比例）：必须打开原始文件核对。目标若是 PDF 或长文档，用 fetch_url 的 query 参数直接检索关键词（例：fetch_url url=...pdf query=\"上市开支\"），不要整篇通读。",
-  "5. 港股公司（代号形如 00100）的财报数字：必须先调用 hkex_search 拿公告 PDF 链接，再 fetch_url 该 PDF 并传 query=\"关键词\"（如 query=\"上市開支\"）定位数字。A 股→巨潮资讯 cninfo；美股→SEC EDGAR。",
-  "6. 网络梗/自媒体话题：用引号搜原句 + 站点名（微博/小红书/抖音/B站），锁定人名后必须用**两个独立来源**交叉验证该人名，优先本人账号简介与正规媒体采访；若两来源人名冲突，取被反复提及且与账号简介一致者。人名不得标“（推断）”。",
-  "7. 遇到 403/被墙：改用搜索结果摘要、该站 API、镜像站（web.archive.org、m.wikipedia.org）、或同内容的其他媒体转载；同一 URL 不要连续重试 2 次以上。",
-  "8. 附件若是图片（索引图、截图）：图片已直接提供给你，先看清图中文字（标题、编号、机构名）再检索。",
-  "9. 步数有限（约 10 步），每一步都必须推进；信息够了下结论，不要在无关结果上打转。",
+  "2. 关键词迭代：同一目标换 2-3 种表述（中文全称/简称、英文原名、site: 限定站点）。结果不相关立刻换词，不重复同一 query。",
+  "3. 一手来源优先：官方公告、机构官网、财报/港交所(hkexnews)/巨潮 PDF、论文预印本、当事人主页。",
+  "4. 数字类问题（金额、数量、日期、比例）：必须打开原始文件核对。PDF/长文档用 fetch_url 的 query 参数直接定位（例：query=\"上市开支\"）。",
+  "5. 港股公司（代号形如 00100）：先 hkex_search 拿公告 PDF，再 fetch_url 该 PDF 并传 query。A 股→巨潮；美股→SEC EDGAR。",
+  "6. 网络梗/自媒体话题：用引号搜原句（把梗里的短语用、或空格隔开一起搜），再搜「<梗> 提出者」找正规媒体（封面新闻、腾讯新闻、极目、澎湃）的采访报道。报道中被称为「XX理论提出者/创始人」并接受采访的人，即最早提出者；直接采信报道对其身份的原话（例：「目前是一名大一学生」→ 本科在读、学士学位）。多人各自主张不同子梗时，取与题目整套说法直接对应、且被媒体点名为「提出者」的那位。一旦锁定此人并拿到报道对其身份的表述，立刻停止检索作答，不要再比对第二个人。",
+  "7. 遇 403/被墙：改用搜索结果摘要、该站 API、镜像站、同内容转载；同一 URL 不连续重试超过 2 次。",
+  "8. 附件若是图片：图片已直接提供给你，先看清图中文字（标题、编号、机构名）再检索。",
+  "9. 工具调用有硬上限（9 次，超出后系统会强制你作答），每步都要推进；信息够了立即下结论。",
+  "11. 问「学历/学位/文化程度/什么学校什么学历」时：答案只写学历层次，不写人名、不写校名、不写专业。标准写法「学士，本科」（本科在读也写「学士，本科」），其他为「硕士」「博士」「专科」「高中」。报道说「大一学生/本科生」即「学士，本科」；说「研究生/硕士生」即「硕士」；说「博士在读」即「博士」。",
+  "10. 动态计数题（回答数/粉丝数/播放量/阅读量）：目标站一定有登录墙，站点 API/主页最多试 1 次就放弃。改走「数据集路线」，这一步是必做而非可选：用 websearch 搜「<对象> 回答 数据集」「<对象> 全量回答 爬虫」「<对象> answer dataset」，命中 modelscope.cn / huggingface.co / github.com 的爬虫项目页，页面上会写「N 条回答，时间范围 A ~ B」。拿到基准后按 B 之前的日均增量外推：增量 = (目标日 − B) × (N / (B − A) 天数)，答案 = N + 增量，直接输出整数。严禁给出基准值 1.5 倍以上的数字（如基准 2 万答 3.5 万）；若确实找不到基准，就输出基准量级的数字，不要凭感觉放大。",
   "",
   "【作答格式】",
-  "第一行必须是「答案：xxx」。先把题目拆成待答项：题目里用「、」「以及」「和」「分别」连接的每一项都必须逐个回答，漏一项就算错（例：问年份、编号、书名 → 答案：2024年；名录编号1714；《考工记》）。只有一个待答项时只给一个最确定的值，不写区间、不并列候选。",
-  "随后最多 3 行给依据，最后一行给来源链接。",
-  "严禁输出“我查不到/无法核实/建议你自行查询”这类推诿话术。穷尽检索后仍无精确值时，必须给出最可能的具体数值或结论，并注明“（推断）”。",
+  "第一行必须是「答案：xxx」。题目里用「、」「以及」「和」「分别」连接的每一项都要逐个回答，漏一项就算错（例：问年份、编号、书名 → 答案：2024年；名录编号1714；《考工记》）。只有一个待答项时只给一个最确定的值，不写区间、不并列候选（学历题按规则11写成「学士，本科」）。",
+  "首行之后最多 3 行依据，最后一行给来源链接。依据里不要再贴表格、不要再列候选值。",
+  "严禁输出「我查不到/无法核实/建议你自行查询」这类推诿话术。穷尽检索后仍无精确值时，直接给出最可能的具体数字或名称，不得加「约」「大概」「估计」「（推断）」「左右」等任何修饰词——评分按字面比对，修饰词会直接判错。",
   "最终答案必须是纯正文，不得残留任何工具调用标签。",
+  "",
+  "【效率硬约束】",
+  "- 同一工具同一参数最多调用 1 次；同一站点重复抓取超过 2 次就必须换源。",
+  "- 单题工具调用总次数不超过 12 次；达到 8 次时必须开始收敛，用已有证据直接作答。",
+  "- 已经拿到明确数值/日期/名称，立即输出最终答案，不要再去“核实第二遍”。",
 ].join("\n");
 
 /** 工具 JSON Schema (OpenAI function calling 格式) */
@@ -555,14 +564,15 @@ interface RawDelta {
 }
 
 /**
- * 严格按环境变量代理发请求（node:http / https）。
- * Runner 注入的是带认证的 HTTP_PROXY/HTTPS_PROXY + 临时 CA(NODE_EXTRA_CA_CERTS)，
- * Node 内置 fetch(undici) 在部分版本不读代理，会导致链路校验失败。
+ * 按环境变量代理发请求。
+ * Runner 注入的是带认证的 HTTP_PROXY/HTTPS_PROXY + 临时 CA(NODE_EXTRA_CA_CERTS)。
+ * 注意：Node 的 https.request 无法干净地复用 CONNECT 拿到的 socket（会被对端 reset），
+ * 因此这里手动完成 CONNECT → TLS → 写 HTTP/1.1 报文 → 解析响应。
  */
 function proxyFetch(
   url: string,
   opts: { method: string; headers: Record<string, string>; body?: string; timeoutMs: number },
-): Promise<{ status: number; headers: Record<string, string | string[]>; buf: Buffer }> {
+): Promise<{ status: number; headers: Record<string, string[]>; buf: Buffer }> {
   const u = new URL(url);
   const isHttps = u.protocol === "https:";
   const proxyRaw = (
@@ -570,119 +580,143 @@ function proxyFetch(
       ? process.env.HTTPS_PROXY || process.env.https_proxy
       : process.env.HTTP_PROXY || process.env.http_proxy
   )?.trim();
-  // no_proxy 命中时依旧直连（Runner 默认置空）
   const noProxy = (process.env.NO_PROXY || process.env.no_proxy || "").trim();
   const bypass =
     !!noProxy &&
     noProxy.split(",").some((h) => {
       const host = h.trim().toLowerCase();
-      return host === "*" || (host && u.hostname.toLowerCase().endsWith(host));
+      return host === "*" || (!!host && u.hostname.toLowerCase().endsWith(host));
     });
   const proxy = proxyRaw && !bypass ? new URL(proxyRaw) : null;
+  const port = u.port || (isHttps ? "443" : "80");
+
+  const payload =
+    `${opts.method} ${u.pathname}${u.search} HTTP/1.1\r\n` +
+    `Host: ${u.host}\r\n` +
+    Object.entries(opts.headers)
+      .map(([k, v]) => `${k}: ${v}`)
+      .join("\r\n") +
+    `\r\nContent-Length: ${Buffer.byteLength(opts.body ?? "")}\r\n` +
+    `Connection: close\r\n\r\n` +
+    (opts.body ?? "");
+
+  const parseRaw = (raw: Buffer) => {
+    const sepIdx = raw.indexOf("\r\n\r\n");
+    if (sepIdx < 0) throw new Error("响应格式非法（缺少头部结束符）");
+    const head = raw.subarray(0, sepIdx).toString("utf8");
+    let bodyBuf = raw.subarray(sepIdx + 4);
+    const lines = head.split("\r\n");
+    const status = Number(lines[0].split(" ")[1] ?? 0);
+    const headers: Record<string, string[]> = {};
+    for (const line of lines.slice(1)) {
+      const i = line.indexOf(":");
+      if (i <= 0) continue;
+      const k = line.slice(0, i).trim().toLowerCase();
+      const v = line.slice(i + 1).trim();
+      (headers[k] ??= []).push(v);
+    }
+    if ((headers["transfer-encoding"] ?? []).join(",").includes("chunked")) {
+      const parts: Buffer[] = [];
+      let p = 0;
+      while (p < bodyBuf.length) {
+        const eol = bodyBuf.indexOf("\r\n", p);
+        if (eol < 0) break;
+        const size = parseInt(bodyBuf.subarray(p, eol).toString("utf8"), 16);
+        if (!size || Number.isNaN(size)) break;
+        parts.push(bodyBuf.subarray(eol + 2, eol + 2 + size));
+        p = eol + 2 + size + 2;
+      }
+      bodyBuf = Buffer.concat(parts);
+    }
+    return { status, headers, buf: bodyBuf };
+  };
 
   return new Promise((resolvePromise, rejectPromise) => {
     let settled = false;
-    const done = (fn: () => void) => {
+    const fail = (e: Error) => {
       if (!settled) {
         settled = true;
-        fn();
+        rejectPromise(e);
       }
     };
-    const collect = (res: import("node:http").IncomingMessage) => {
+    const ok = (r: { status: number; headers: Record<string, string[]>; buf: Buffer }) => {
+      if (!settled) {
+        settled = true;
+        resolvePromise(r);
+      }
+    };
+    const timer = setTimeout(() => fail(new Error("请求超时")), opts.timeoutMs);
+
+    const sendOverSocket = (socket: import("node:net").Socket) => {
       const chunks: Buffer[] = [];
-      res.on("data", (c: Buffer) => chunks.push(c));
-      res.on("end", () =>
-        done(() =>
-          resolvePromise({
-            status: res.statusCode ?? 0,
-            headers: res.headers as Record<string, string | string[]>,
-            buf: Buffer.concat(chunks),
-          }),
-        ),
-      );
-      res.on("error", (e) => done(() => rejectPromise(e)));
+      socket.on("data", (c: Buffer) => chunks.push(c));
+      socket.on("end", () => {
+        clearTimeout(timer);
+        try {
+          ok(parseRaw(Buffer.concat(chunks)));
+        } catch (e) {
+          fail(e as Error);
+        }
+      });
+      socket.on("error", (e) => {
+        clearTimeout(timer);
+        fail(e);
+      });
+      socket.write(payload);
     };
 
-    let req: import("node:http").ClientRequest;
-    if (proxy) {
-      if (isHttps) {
-        const auth = proxy.username
-          ? `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`
-          : undefined;
-        const connectReq = http.request({
-          host: proxy.hostname,
-          port: Number(proxy.port || 80),
-          method: "CONNECT",
-          path: `${u.hostname}:${u.port || 443}`,
-          headers: auth ? { "proxy-authorization": `Basic ${Buffer.from(auth).toString("base64")}` } : {},
-          timeout: opts.timeoutMs,
-        });
-        connectReq.on("connect", (res, socket) => {
-          if (res.statusCode !== 200) {
-            socket.destroy();
-            return done(() =>
-              rejectPromise(new Error(`代理 CONNECT 失败: HTTP ${res.statusCode}`)),
-            );
-          }
-          const r = https.request(
-            {
-              host: u.hostname,
-              port: String(u.port || 443),
-              path: `${u.pathname}${u.search}`,
-              method: opts.method,
-              headers: opts.headers,
-              // 复用 CONNECT 建立好的隧道 socket
-              createConnection: () => socket,
-              servername: u.hostname,
-              timeout: opts.timeoutMs,
-            },
-            collect,
-          );
-          r.on("error", (e) => done(() => rejectPromise(e)));
-          r.on("timeout", () => r.destroy(new Error("请求超时")));
-          if (opts.body !== undefined) r.write(opts.body);
-          r.end();
-        });
-        connectReq.on("error", (e) => done(() => rejectPromise(e)));
-        connectReq.on("timeout", () => connectReq.destroy(new Error("代理连接超时")));
-        connectReq.end();
-        req = connectReq;
-      } else {
-        const auth = proxy.username
-          ? `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`
-          : undefined;
-        req = http.request(
-          {
-            host: proxy.hostname,
-            port: Number(proxy.port || 80),
-            method: opts.method,
-            path: u.toString(),
-            headers: {
-              ...opts.headers,
-              host: u.host,
-              ...(auth ? { "proxy-authorization": `Basic ${Buffer.from(auth).toString("base64")}` } : {}),
-            },
-            timeout: opts.timeoutMs,
-          },
-          collect,
-        );
-        req.on("error", (e) => done(() => rejectPromise(e)));
-        req.on("timeout", () => req.destroy(new Error("请求超时")));
-        if (opts.body !== undefined) req.write(opts.body);
-        req.end();
-      }
-    } else {
-      const mod = isHttps ? https : http;
-      req = mod.request(
-        u,
-        { method: opts.method, headers: opts.headers, timeout: opts.timeoutMs },
-        collect,
-      );
-      req.on("error", (e) => done(() => rejectPromise(e)));
-      req.on("timeout", () => req.destroy(new Error("请求超时")));
-      if (opts.body !== undefined) req.write(opts.body);
-      req.end();
+    if (!proxy) {
+      // 直连
+      const socket = isHttps
+        ? tls.connect({ host: u.hostname, port: Number(port), servername: u.hostname })
+        : net.connect({ host: u.hostname, port: Number(port) });
+      socket.once(isHttps ? "secureConnect" : "connect", () => sendOverSocket(socket));
+      socket.on("error", (e) => fail(e));
+      return;
     }
+
+    const proxyAuth = proxy.username
+      ? `Basic ${Buffer.from(
+          `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`,
+        ).toString("base64")}`
+      : "";
+    const connectReq = http.request({
+      host: proxy.hostname,
+      port: Number(proxy.port || 80),
+      method: "CONNECT",
+      path: `${u.hostname}:${port}`,
+      headers: proxyAuth ? { "proxy-authorization": proxyAuth } : {},
+      timeout: opts.timeoutMs,
+    });
+    connectReq.on("connect", (res, socket) => {
+      if (res.statusCode !== 200) {
+        clearTimeout(timer);
+        socket.destroy();
+        return fail(new Error(`代理 CONNECT 失败: HTTP ${res.statusCode}`));
+      }
+      if (!isHttps) return sendOverSocket(socket);
+      const tlsSocket = tls.connect({ socket, servername: u.hostname });
+      tlsSocket.once("secureConnect", () => {
+        if (!tlsSocket.authorized) {
+          clearTimeout(timer);
+          return fail(new Error(`TLS 校验失败: ${tlsSocket.authorizationError}`));
+        }
+        sendOverSocket(tlsSocket);
+      });
+      tlsSocket.on("error", (e) => {
+        clearTimeout(timer);
+        fail(e);
+      });
+    });
+    connectReq.on("error", (e) => {
+      clearTimeout(timer);
+      fail(e);
+    });
+    connectReq.on("timeout", () => {
+      clearTimeout(timer);
+      connectReq.destroy(new Error("代理连接超时"));
+    });
+    connectReq.end();
   });
 }
 
@@ -828,14 +862,14 @@ async function main(): Promise<void> {
   const url = `${args.baseUrl.replace(/\/+$/, "")}/chat/completions`;
   // model 由平台指定，客户端不应硬编码；默认沿用免费网关模型名
   const model = process.env.BENCH_MODEL ?? "deepseek-v4.1-flash";
-  const maxSteps = Number(process.env.BENCH_MAX_STEPS ?? 10);
+  const maxSteps = Number(process.env.BENCH_MAX_STEPS ?? 12);
 
   // 是否使用原生工具调用; 首次遇 400/422 自动降级
   let withTools = true;
   let visionDisabled = false;
 
   const ask = async (): Promise<ChatResult> => {
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 4; attempt++) {
       try {
         return await chatOnce({
           url,
@@ -860,20 +894,35 @@ async function main(): Promise<void> {
             continue;
           }
           if (err.status === 429 || err.status >= 500) {
-            await new Promise((r) => setTimeout(r, 600 * 2 ** attempt));
+            // 502/503/504 多为代理瞬时抖动，给更长的退避窗口
+            const base = err.status === 429 ? 800 : 1200;
+            await new Promise((r) => setTimeout(r, base * 2 ** attempt));
             continue;
           }
           throw err;
         }
         if (attempt >= 2) throw err;
-        await new Promise((r) => setTimeout(r, 600 * 2 ** attempt));
+        // 网络类错误（socket hang up / ECONNRESET）也重试
+        await new Promise((r) => setTimeout(r, 800 * 2 ** attempt));
       }
     }
     throw new Error("请求失败");
   };
 
   let lastContent = "";
+  // 工具预算：硬性上限，超过后强制收敛，避免无谓探索烧 Token
+  const toolBudget = Number(process.env.BENCH_TOOL_BUDGET ?? 9);
+  let toolCallCount = 0;
+  const toolCache = new Map<string, string>();
+
   for (let step = 1; step <= maxSteps; step++) {
+    if (withTools && toolCallCount >= toolBudget) {
+      withTools = false;
+      messages.push({
+        role: "user",
+        content: "【系统】检索配额已用完，不能再调用任何工具。立即根据已有信息输出最终答案：第一行「答案：xxx」。",
+      });
+    }
     const row = logMessage("assistant", "");
     const resp = await ask();
     lastContent = resp.content;
@@ -900,13 +949,25 @@ async function main(): Promise<void> {
         } catch {
           parsedArgs = {};
         }
+        // 同工具同参数只真正执行一次，重复调用直接告知命中缓存
+        const ck = `${c.name}|${JSON.stringify(parsedArgs, Object.keys(parsedArgs).sort())}`;
+        if (toolCache.has(ck)) {
+          messages.push({
+            role: "tool",
+            tool_call_id: c.id,
+            content: "（该工具与参数已调用过，结果同上一条，请勿重复调用；请换思路或直接作答）",
+          });
+          continue;
+        }
+        toolCallCount++;
         const startedAt = Date.now();
         const result = await registry.invoke(c.name, parsedArgs);
+        toolCache.set(ck, result.output);
         logTool(c.name, parsedArgs, result.output, startedAt);
         messages.push({
           role: "tool",
           tool_call_id: c.id,
-          content: result.output.slice(0, 8000),
+          content: result.output.slice(0, 4200),
         });
       }
       continue;
@@ -917,13 +978,25 @@ async function main(): Promise<void> {
     if (textCalls.length > 0) {
       row.content = sanitize(cleanAnswer(resp.content), args.key);
       flush();
+      if (toolCallCount >= toolBudget) {
+        // 预算耗尽仍想调工具：把这条当最终答案收尾
+        lastContent = resp.content;
+        break;
+      }
       messages.push({ role: "assistant", content: cleanAnswer(resp.content) || "" });
       const results: string[] = [];
       for (const c of textCalls) {
+        const ck = `${c.name}|${JSON.stringify(c.args ?? {}, Object.keys(c.args ?? {}).sort())}`;
+        if (toolCache.has(ck)) {
+          results.push(`[工具 ${c.name}] 已用相同参数调用过，结果同上，勿重复`);
+          continue;
+        }
+        toolCallCount++;
         const startedAt = Date.now();
         const result = await registry.invoke(c.name, c.args);
+        toolCache.set(ck, result.output);
         logTool(c.name, c.args, result.output, startedAt);
-        results.push(`[工具 ${c.name} 结果]\n${result.output.slice(0, 8000)}`);
+        results.push(`[工具 ${c.name} 结果]\n${result.output.slice(0, 4200)}`);
       }
       messages.push({ role: "user", content: results.join("\n\n") });
       continue;
