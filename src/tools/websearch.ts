@@ -51,6 +51,8 @@ const DEFAULT_LIMIT = 5;
 const MAX_LIMIT = 10;
 const UA =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+const MOBILE_UA =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
 const DEFAULT_ORDER: Exclude<WebSearchProvider, "auto">[] = ["tavily", "so360", "bing", "duckduckgo"];
 
 const NAMED_ENTITIES: Record<string, string> = {
@@ -179,6 +181,37 @@ export function parseSo360(html: string): SearchResult[] {
   return results;
 }
 
+/** 解析 360 移动版结果页（m.so.com 的 g-card res-list 块；data-pcurl 是真实地址） */
+export function parseSo360Mobile(html: string): SearchResult[] {
+  const blocks = html.split(/class="[^"]*g-card res-list/i).slice(1);
+  const results: SearchResult[] = [];
+  for (const block of blocks) {
+    const titleMatch = /<h3[^>]*class="[^"]*res-title[^"]*"[^>]*>([\s\S]*?)<\/h3>/i.exec(block);
+    if (!titleMatch) continue;
+    const title = stripTags(titleMatch[1] ?? "");
+    if (!title) continue;
+    const real = /data-pcurl="([^"]+)"/i.exec(block)?.[1];
+    const jump = /href="([^"]*\/jump\?u=[^"]+)"/i.exec(block)?.[1];
+    let url = decodeEntities(real ?? "");
+    if (!url && jump) {
+      const m = /[?&]u=([^&]+)/i.exec(decodeEntities(jump));
+      if (m) url = decodeURIComponent(m[1] ?? "");
+    }
+    if (!/^https?:\/\//i.test(url)) continue;
+    try {
+      if (/(^|\.)so\.com$/i.test(new URL(url).hostname)) continue;
+    } catch {
+      continue;
+    }
+    const snippet =
+      /<p[^>]*class="[^"]*summary[^"]*"[^>]*>([\s\S]*?)<\/p>/i.exec(block)?.[1] ??
+      /<div[^>]*class="[^"]*summary[^"]*"[^>]*>([\s\S]*?)<\/div>/i.exec(block)?.[1] ??
+      "";
+    results.push({ title, url, snippet: stripTags(snippet).slice(0, 400) });
+  }
+  return results;
+}
+
 /** 解析 tavily 的 JSON 返回 */
 export function parseTavily(payload: unknown): SearchResult[] {
   const list = (payload as { results?: unknown })?.results;
@@ -208,12 +241,17 @@ function normalize(results: SearchResult[], limit: number): SearchResult[] {
   return out;
 }
 
-async function getHtml(url: string, timeoutMs: number, fetchImpl: typeof fetch): Promise<string> {
+async function getHtml(
+  url: string,
+  timeoutMs: number,
+  fetchImpl: typeof fetch,
+  ua: string = UA,
+): Promise<string> {
   const response = await fetchImpl(url, {
     redirect: "follow",
     signal: AbortSignal.timeout(timeoutMs),
     headers: {
-      "user-agent": UA,
+      "user-agent": ua,
       accept: "text/html,application/xhtml+xml",
       "accept-language": "zh-CN,zh;q=0.9,en;q=0.8",
     },
@@ -249,12 +287,28 @@ async function runProvider(
   }
 
   if (provider === "so360") {
-    const html = await getHtml(
-      `https://www.so.com/s?q=${encodeURIComponent(query)}`,
-      options.timeoutMs,
-      options.fetchImpl,
-    );
-    return parseSo360(html);
+    // PC 版常被限流（302 到验证页），失败或空结果时自动切移动版 m.so.com
+    let results: SearchResult[] = [];
+    try {
+      const html = await getHtml(
+        `https://www.so.com/s?q=${encodeURIComponent(query)}`,
+        options.timeoutMs,
+        options.fetchImpl,
+      );
+      results = parseSo360(html);
+    } catch {
+      results = [];
+    }
+    if (results.length === 0) {
+      const mobileHtml = await getHtml(
+        `https://m.so.com/s?q=${encodeURIComponent(query)}`,
+        options.timeoutMs,
+        options.fetchImpl,
+        MOBILE_UA,
+      );
+      results = parseSo360Mobile(mobileHtml);
+    }
+    return results;
   }
 
   if (provider === "duckduckgo") {
