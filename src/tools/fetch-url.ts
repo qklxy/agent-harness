@@ -6,7 +6,7 @@
  *  - 支持 query 关键词定位，只返回命中行及上下文，便于在长文档里找数字。
  * 仅用 Node 内置能力 + 系统 pdftotext，不引第三方库。
  */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { writeFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -194,10 +194,89 @@ export function grepContext(
   };
 }
 
+export interface ZstSearchResult {
+  status: number;
+  bytes: number;
+  matched: string[];
+  totalLines: number;
+}
+
+/**
+ * 抓取 .zst 压缩的 JSONL 数据集文件，流式解压 + 关键词过滤。
+ * 适用于 huggingface 数据集里的作者表/元数据表（几十 MB 压缩、百万行）。
+ */
+export async function searchZst(
+  url: string,
+  query: string,
+  timeoutMs = 120_000,
+  maxHits = 10,
+): Promise<ZstSearchResult> {
+  const res = await fetch(url, {
+    redirect: "follow",
+    signal: AbortSignal.timeout(timeoutMs),
+    headers: { "user-agent": BROWSER_HEADERS["user-agent"] as string },
+  });
+  if (!res.ok) return { status: res.status, bytes: 0, matched: [], totalLines: 0 };
+  const buf = Buffer.from(await res.arrayBuffer());
+  const file = join(
+    tmpdir(),
+    `fh-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.zst`,
+  );
+  writeFileSync(file, buf);
+  const tokens = query
+    .trim()
+    .split(/\s+/)
+    .map((t) => t.replace(/^["']|["']$/g, "").toLowerCase())
+    .filter(Boolean);
+
+  const matched: string[] = [];
+  let totalLines = 0;
+  try {
+    await new Promise<void>((resolve) => {
+      const child = spawn("zstd", ["-dc", file], { stdio: ["ignore", "pipe", "ignore"] });
+      let rest = "";
+      const onData = (chunk: Buffer) => {
+        const text = rest + chunk.toString("utf8");
+        const parts = text.split("\n");
+        rest = parts.pop() ?? "";
+        for (const line of parts) {
+          totalLines++;
+          const low = line.toLowerCase();
+          if (tokens.length === 0 || tokens.some((t) => low.includes(t))) {
+            matched.push(line.length > 600 ? `${line.slice(0, 600)}...` : line);
+            if (matched.length >= maxHits) {
+              child.kill();
+              resolve();
+              return;
+            }
+          }
+        }
+      };
+      child.stdout.on("data", onData);
+      child.on("close", () => {
+        if (rest) {
+          totalLines++;
+          const low = rest.toLowerCase();
+          if (tokens.length === 0 || tokens.some((t) => low.includes(t))) matched.push(rest);
+        }
+        resolve();
+      });
+      child.on("error", () => resolve());
+    });
+  } finally {
+    try {
+      unlinkSync(file);
+    } catch {
+      /* ignore */
+    }
+  }
+  return { status: res.status, bytes: buf.length, matched, totalLines };
+}
+
 export const fetchUrlTool: ToolDefinition = {
   name: "fetch_url",
   description:
-    "抓取 http(s) 网页或 PDF 全文（PDF 自动转文本）。参数：url；可选 maxChars、query（关键词，只返回命中行及上下文，适合财报/公告等长文档找数字）、format(text|html)",
+    "抓取 http(s) 网页或 PDF 全文（PDF 自动转文本）；url 以 .zst 结尾时按 query 流式解压并过滤压缩数据集（查 HF 数据集作者表/元数据时用）。参数：url；可选 maxChars、query（关键词，只返回命中行及上下文，适合财报/公告等长文档找数字）、format(text|html)",
   async run(args) {
     const url = String(args.url ?? "");
     if (!/^https?:\/\//i.test(url)) {
@@ -206,6 +285,18 @@ export const fetchUrlTool: ToolDefinition = {
     const maxChars = Number(args.maxChars ?? 4200);
     const format = String(args.format ?? "text");
     const query = String(args.query ?? "").trim();
+
+    // .zst 压缩数据集：流式解压 + 关键词过滤（需 query）
+    if (/\.zst(\?|#|$)/i.test(url)) {
+      if (!query) return "该链接是 .zst 压缩数据集，请传入 query 关键词以过滤（如人名/用户名）";
+      const z = await searchZst(url, query);
+      const header = [
+        `status: ${z.status}`,
+        `bytes: ${z.bytes}`,
+        `zst: 已流式解压并扫描 ${z.totalLines} 行，query "${query}" 命中 ${z.matched.length} 条`,
+      ];
+      return [...header, "", z.matched.join("\n")].join("\n");
+    }
 
     const result = await fetchUrl(url);
     const header = [
