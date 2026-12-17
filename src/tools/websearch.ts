@@ -207,7 +207,7 @@ export function parseSo360Mobile(html: string): SearchResult[] {
       /<p[^>]*class="[^"]*summary[^"]*"[^>]*>([\s\S]*?)<\/p>/i.exec(block)?.[1] ??
       /<div[^>]*class="[^"]*summary[^"]*"[^>]*>([\s\S]*?)<\/div>/i.exec(block)?.[1] ??
       "";
-    results.push({ title, url, snippet: stripTags(snippet).slice(0, 240) });
+    results.push({ title, url, snippet: stripTags(snippet).slice(0, 400) });
   }
   return results;
 }

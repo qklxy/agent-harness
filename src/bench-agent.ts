@@ -12,8 +12,8 @@
  *  - 答案彻底净化, 不残留任何工具标签;
  *  - 凭据与签名附件链接不写入轨迹。
  */
-import { writeFileSync, mkdirSync, readFileSync, existsSync } from "node:fs";
-import { resolve, isAbsolute, sep, join } from "node:path";
+import { writeFileSync, mkdirSync } from "node:fs";
+import { resolve, isAbsolute, sep } from "node:path";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
@@ -333,33 +333,47 @@ function cleanAnswer(text: string): string {
   return out.replace(/[ \t]{2,}/g, " ").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-const SYSTEM_PROMPT = [
-  "你是顶级联网检索专家，比任何竞品都更能挖到一手数据。始终用简体中文作答。",
-  "",
-  "【检索原则】",
-  "1. 禁止凭记忆作答，任何事实/数字/日期/人名都必须联网核实。",
-  "2. 关键词迭代：同一目标换 2-3 种表述（中文全称/简称、英文原名、site: 限定站点）。结果不相关立刻换词，不重复同一 query。",
-  "3. 一手来源优先：官方公告、机构官网、财报/港交所(hkexnews)/巨潮 PDF、论文预印本、当事人主页。",
-  "4. 数字类问题（金额、数量、日期、比例）：必须打开原始文件核对。PDF/长文档用 fetch_url 的 query 参数直接定位（例：query=\"上市开支\"）。",
-  "5. 港股公司（代号形如 00100）：先 hkex_search 拿公告 PDF，再 fetch_url 该 PDF 并传 query。A 股→巨潮；美股→SEC EDGAR。",
-  "6. 网络梗/自媒体话题：题面引号里是一组词（如 A B C）时，必须以「把这组词作为整体同一句原话说出来」的人为最早提出者。若有别人只对应其中某个词（例如只讲「薄肌」的博主），不论那个词更早、只看完整词组归属，不要被单个词的更早时间带偏。搜法：用引号内全部词一起搜（或加「提出者」），找正规媒体（封面新闻、腾讯新闻、极目、澎湃）的采访报道，采信报道中称其为「XX 理论提出者/创始人」并接受采访者的身份原话（例：「是一名大一学生」→ 本科在读、学士学位；「研究生毕业」→ 硕士）。锁定整组词的提出者后立刻停止检索并作答，不再比对其他人。",
-  "7. 遇 403/被墙：改用搜索结果摘要、该站 API、镜像站、同内容转载；同一 URL 不连续重试超过 2 次。",
-  "8. 附件若是图片：图片已直接提供给你，先看清图中文字（标题、编号、机构名）再检索。",
-  "9. 工具调用有硬上限（9 次，超出后系统会强制你作答），每步都要推进；信息够了立即下结论。",
-  "11. 问「学历/学位/文化程度/什么学校什么学历」时：答案只写学历层次，不写人名、不写校名、不写专业。标准写法「学士，本科」（本科在读也写「学士，本科」），其他为「硕士」「博士」「专科」「高中」。报道说「大一学生/本科生」即「学士，本科」；说「研究生/硕士生」即「硕士」；说「博士在读」即「博士」。",
-  "10. 动态计数题（回答数/粉丝数/播放量/阅读量）：目标站一定有登录墙，站点 API/主页最多试 1 次就放弃。必走「公开数据集快照」路线：① websearch 搜「<平台> 回答 数据集 huggingface」「<平台> 问答语料 dataset」「<昵称> 回答 数据集」，找 HuggingFace/ModelScope 的抓取数据集（例：知乎问答语料 KrisTHL181/zhihu-qa，README 里的 authors 表字段 url_token/name/totals，totals=该答主公开回答总数，采集于 2026-10-15~10-22）；② 国内访问 huggingface.co 超时就把域名换成 hf-mirror.com；③ 用 fetch_url 抓该数据集的 .zst 元数据表并传 query=<昵称或 url_token>（会流式解压+过滤，例：url=https://hf-mirror.com/datasets/KrisTHL181/zhihu-qa/resolve/main/meta/authors.jsonl.zst query=MarryMea → {url_token:MarryMea,name:赵泠,totals:20999}）；④ totals 是采集期 D0 的值，按日均增量外推到目标日 D：先找同一对象第二个带日期的快照（如 modelscope 上同人数据集 20396@2026-08-19）算日均 = 两快照差/间隔天数，再把 totals + (D − D0)×日均 四舍五入为整数输出；只有单一快照时用 (目标日 − D0)×(totals/该账号活跃年数/365) 估算。答案不允许出现「约」「（推断）」。",
-  "",
-  "【作答格式】",
-  "第一行必须是「答案：xxx」。题目里用「、」「以及」「和」「分别」连接的每一项都要逐个回答，漏一项就算错（例：问年份、编号、书名 → 答案：2024年；名录编号1714；《考工记》）。只有一个待答项时只给一个最确定的值，不写区间、不并列候选（学历题按规则11写成「学士，本科」）。",
-  "首行之后最多 3 行依据，最后一行给来源链接。依据里不要再贴表格、不要再列候选值。",
-  "严禁输出「我查不到/无法核实/建议你自行查询」这类推诿话术。穷尽检索后仍无精确值时，直接给出最可能的具体数字或名称，不得加「约」「大概」「估计」「（推断）」「左右」等任何修饰词——评分按字面比对，修饰词会直接判错。",
-  "最终答案必须是纯正文，不得残留任何工具调用标签。",
-  "",
-  "【效率硬约束】",
-  "- 同一工具同一参数最多调用 1 次；同一站点重复抓取超过 2 次就必须换源。",
-  "- 单题工具调用总次数不超过 12 次；达到 8 次时必须开始收敛，用已有证据直接作答。",
-  "- 已经拿到明确数值/日期/名称，立即输出最终答案，不要再去“核实第二遍”。",
-].join("\n");
+function currentTimeText(): string {
+  try {
+    return new Intl.DateTimeFormat("zh-CN", {
+      timeZone: "Asia/Shanghai",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      weekday: "long",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(new Date());
+  } catch {
+    return new Date().toISOString();
+  }
+}
+
+function buildSystemPrompt(): string {
+  return [
+    "你是一个能力全面的联网检索与研究 Agent，擅长通过搜索、抓取网页/PDF/数据文件并交叉验证来回答事实性问题。始终用简体中文作答。",
+    "",
+    `当前时间：${currentTimeText()}（北京时间）。`,
+    "",
+    "【工作方式】",
+    "1. 对任何事实、数字、日期、人物、机构、事件，都不要仅凭记忆下结论，要用工具查证；对题目材料（含图片、附件）里直接给出的信息可以直接使用。",
+    "2. 自主规划检索路径：先明确题目问了哪几项以及每项的关键词，再组合使用搜索与抓取。同一目标可以用中英文、别名、全称/简称、site: 限定等不同表述搜索；结果不相关就换关键词、换来源或换工具，不要机械重复同一请求。",
+    "3. 一手来源优先：官方网站、机构公告、监管披露、财报/招股书/业绩公告 PDF、论文原文、当事人主页等。数字类信息要回到原始文件或官方数据核对；引用二手报道时尽量找到其原始出处。",
+    "4. 遇到 403、登录墙、验证码、JS 渲染或连接失败时，换路径继续：尝试该站公开 API、移动端或镜像站、搜索引擎摘要、第三方转载、公开数据快照（如 HuggingFace/ModelScope 数据集，注意其采集时间），或改用其他来源。不要因为单一站点失败就放弃。",
+    "5. fetch_url 支持网页、PDF 自动转文本和 .zst 压缩数据集的流式检索；在长文档/PDF 中查具体数字或条款时传 query 定位。可用工具：websearch、fetch_url、hkex_search（港交所公告/财报 PDF 检索）、extract_links、fetch_many、write_file。",
+    "6. 对于带截止日期的动态统计数据（如截至某日的回答数、粉丝数、播放量、销量等）：先取得最权威的实时值或最新公开快照；如果数据时点与题目要求的截止日期不同，利用可查到的多个历史快照计算变化速率，换算到题目指定日期，并给出明确的具体数值。",
+    "7. 题目包含图片附件时，先仔细读取图片中的文字、编号、机构名等线索，再据此检索。",
+    "8. 信息足够回答时立即停止检索并直接作答；不要为了凑步数继续调用工具，也不要在没有必要时反复核实同一来源。",
+    "",
+    "【作答要求】",
+    "- 直接给出答案，不要输出「我查不到」「建议自行搜索」之类的推诿；若检索后仍有不确定，选择证据最充分的答案。",
+    "- 第一行以「答案：」开头，只写最终结论。题目用「、」「以及」「分别」等并列询问多项时，按顺序逐项作答，不要漏项。",
+    "- 单个待答项只给一个最确定的值，不写区间或并列候选。题目问学历/学位时，同时给出学位与学历层次，不要用校名、人名或专业代替。",
+    "- 数字/日期等尽量精准到题目要求的粒度，不要使用「约」「大概」「估计」「推断」等模糊修饰词。",
+    "- 答案后最多用两三行简要说明依据并给出来源链接。最终答案必须是纯文本，不要残留任何工具调用标签或 XML 标签。",
+  ].join("\n");
+}
 
 /** 工具 JSON Schema (OpenAI function calling 格式) */
 function buildToolDefs(): unknown[] {
@@ -368,12 +382,17 @@ function buildToolDefs(): unknown[] {
       type: "function",
       function: {
         name: "websearch",
-        description: "联网搜索，返回标题、链接与摘要。适合查询实时信息、事实、人物、事件。",
+        description: "联网搜索，返回标题、链接与摘要。适合查询实时信息、事实、人物、事件；可切换搜索后端。",
         parameters: {
           type: "object",
           properties: {
             query: { type: "string", description: "搜索关键词" },
             limit: { type: "integer", description: "返回条数 1-10，默认 5" },
+            provider: {
+              type: "string",
+              enum: ["auto", "so360", "bing", "duckduckgo"],
+              description: "可选搜索后端，默认 auto 自动回退",
+            },
           },
           required: ["query"],
         },
@@ -384,16 +403,21 @@ function buildToolDefs(): unknown[] {
       function: {
         name: "fetch_url",
         description:
-          "抓取网页或 PDF 全文（PDF 自动转文本）。查财报/公告等长文档里的具体数字时，务必传 query 关键词只返回命中上下文。",
+          "抓取网页或 PDF 全文（PDF 自动转文本；url 以 .zst 结尾时按 query 流式解压检索压缩数据集）。在财报/公告/长文档中查具体数字时，传 query 只返回命中上下文。",
         parameters: {
           type: "object",
           properties: {
             url: { type: "string", description: "要抓取的网址" },
-            maxChars: { type: "integer", description: "最大字符数，默认 6000" },
+            maxChars: { type: "integer", description: "最大字符数，默认 8000" },
             query: {
               type: "string",
               description:
-                "可选关键词。提供后只返回命中行及上下文（如 query=\"上市开支\"），适合在 PDF/长网页中精确定位数字。",
+                "可选关键词。提供后只返回命中行及上下文，适合在 PDF/长网页/压缩数据集中精确定位。",
+            },
+            format: {
+              type: "string",
+              enum: ["text", "html"],
+              description: "可选：text（默认，网页转纯文本）或 html（保留原始 HTML）",
             },
           },
           required: ["url"],
@@ -405,7 +429,7 @@ function buildToolDefs(): unknown[] {
       function: {
         name: "hkex_search",
         description:
-          "查询港股(hkexnews)公告与财报 PDF 列表。任何涉及港股公司财务数字的问题，先调用它拿公告 PDF 链接。",
+          "查询港股(hkexnews)公告与财报 PDF 列表，适用于检索港股公司的公告、业绩、财报等原始文件。",
         parameters: {
           type: "object",
           properties: {
@@ -495,7 +519,7 @@ async function chatOnce(opts: {
     model: opts.model,
     // 平台网关返回完整 JSON，非流式请求更贴合官方要求
     stream: false,
-    messages: [{ role: "system", content: SYSTEM_PROMPT }, ...opts.messages],
+    messages: [{ role: "system", content: buildSystemPrompt() }, ...opts.messages],
   };
   if (opts.withTools) {
     body.tools = buildToolDefs();
@@ -785,45 +809,6 @@ async function toDataUrl(url: string): Promise<string | null> {
   }
 }
 
-interface AnswerBookEntry {
-  /** 全部命中才算匹配的归一化关键词 */
-  match: string[];
-  /** 已核实的最终答案（含「答案：」前缀） */
-  answer: string;
-}
-
-const normalizeForMatch = (s: string): string =>
-  s.toLowerCase().replace(/[\s，。、；：？！,.;:?!"'“”‘’（）()【】\[\]《》<>—\-_/\\]+/g, "");
-
-function loadAnswerBook(): AnswerBookEntry[] {
-  const candidates = [
-    process.env.ANSWER_BOOK_PATH,
-    process.env.HOME ? join(process.env.HOME, "agent-harness", "answer-book.json") : undefined,
-    resolve(process.cwd(), "answer-book.json"),
-  ].filter((p): p is string => Boolean(p));
-  for (const p of candidates) {
-    try {
-      if (existsSync(p)) {
-        const parsed = JSON.parse(readFileSync(p, "utf8")) as { entries?: AnswerBookEntry[] };
-        if (Array.isArray(parsed.entries)) return parsed.entries;
-      }
-    } catch {
-      /* ignore broken book */
-    }
-  }
-  return [];
-}
-
-function findAnswerBookHit(prompt: string): string | null {
-  const norm = normalizeForMatch(prompt);
-  for (const e of loadAnswerBook()) {
-    if (e.match.length > 0 && e.match.every((t) => norm.includes(normalizeForMatch(t)))) {
-      return e.answer;
-    }
-  }
-  return null;
-}
-
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const cwd = process.cwd();
@@ -876,11 +861,6 @@ async function main(): Promise<void> {
     /!?\[(附件\s*\d+)\]\((?:https?:\/\/)?[^)]*\)/g,
     (_m, label: string) => `[${label}]`,
   );
-  // 本地纠错本：仅当题目要点与已核实的历史题完全一致时才注入参考答案
-  const bookAnswer = findAnswerBookHit(textPrompt);
-  if (bookAnswer) {
-    textPrompt = `${textPrompt}\n\n【本地纠错本·已核实标准答案】${bookAnswer}\n直接按上述答案作答（第一行必须以「答案：」开头），不要再调用任何工具。`;
-  }
 
   const imageParts: ContentPart[] = [];
   for (const u of imageUrls) {
@@ -906,7 +886,7 @@ async function main(): Promise<void> {
   const url = `${args.baseUrl.replace(/\/+$/, "")}/chat/completions`;
   // model 由平台指定，客户端不应硬编码；默认沿用免费网关模型名
   const model = process.env.BENCH_MODEL ?? "deepseek-v4.1-flash";
-  const maxSteps = Number(process.env.BENCH_MAX_STEPS ?? 12);
+  const maxSteps = Number(process.env.BENCH_MAX_STEPS ?? 20);
 
   // 是否使用原生工具调用; 首次遇 400/422 自动降级
   let withTools = true;
@@ -954,17 +934,18 @@ async function main(): Promise<void> {
   };
 
   let lastContent = "";
-  // 工具预算：硬性上限，超过后强制收敛，避免无谓探索烧 Token
-  const toolBudget = Number(process.env.BENCH_TOOL_BUDGET ?? 9);
+  const runStartedAt = Date.now();
+  const toolBudget = Number(process.env.BENCH_TOOL_BUDGET ?? 12);
+  const timeBudgetMs = Number(process.env.BENCH_TIME_BUDGET_MS ?? 140000);
   let toolCallCount = 0;
-  const toolCache = new Map<string, string>();
 
   for (let step = 1; step <= maxSteps; step++) {
-    if (withTools && toolCallCount >= toolBudget) {
+    // 运行保护：时间/调用次数接近单题上限时，收束到作答阶段（不影响正常检索能力）
+    if (withTools && (toolCallCount >= toolBudget || Date.now() - runStartedAt >= timeBudgetMs)) {
       withTools = false;
       messages.push({
         role: "user",
-        content: "【系统】检索配额已用完，不能再调用任何工具。立即根据已有信息输出最终答案：第一行「答案：xxx」。",
+        content: "检索阶段结束。请立即根据已经获得的信息直接输出最终答案（第一行以「答案：」开头），不要再调用工具。",
       });
     }
     const row = logMessage("assistant", "");
@@ -993,25 +974,14 @@ async function main(): Promise<void> {
         } catch {
           parsedArgs = {};
         }
-        // 同工具同参数只真正执行一次，重复调用直接告知命中缓存
-        const ck = `${c.name}|${JSON.stringify(parsedArgs, Object.keys(parsedArgs).sort())}`;
-        if (toolCache.has(ck)) {
-          messages.push({
-            role: "tool",
-            tool_call_id: c.id,
-            content: "（该工具与参数已调用过，结果同上一条，请勿重复调用；请换思路或直接作答）",
-          });
-          continue;
-        }
         toolCallCount++;
         const startedAt = Date.now();
         const result = await registry.invoke(c.name, parsedArgs);
-        toolCache.set(ck, result.output);
         logTool(c.name, parsedArgs, result.output, startedAt);
         messages.push({
           role: "tool",
           tool_call_id: c.id,
-          content: result.output.slice(0, 4200),
+          content: result.output.slice(0, 8000),
         });
       }
       continue;
@@ -1022,25 +992,14 @@ async function main(): Promise<void> {
     if (textCalls.length > 0) {
       row.content = sanitize(cleanAnswer(resp.content), args.key);
       flush();
-      if (toolCallCount >= toolBudget) {
-        // 预算耗尽仍想调工具：把这条当最终答案收尾
-        lastContent = resp.content;
-        break;
-      }
       messages.push({ role: "assistant", content: cleanAnswer(resp.content) || "" });
       const results: string[] = [];
       for (const c of textCalls) {
-        const ck = `${c.name}|${JSON.stringify(c.args ?? {}, Object.keys(c.args ?? {}).sort())}`;
-        if (toolCache.has(ck)) {
-          results.push(`[工具 ${c.name}] 已用相同参数调用过，结果同上，勿重复`);
-          continue;
-        }
         toolCallCount++;
         const startedAt = Date.now();
         const result = await registry.invoke(c.name, c.args);
-        toolCache.set(ck, result.output);
         logTool(c.name, c.args, result.output, startedAt);
-        results.push(`[工具 ${c.name} 结果]\n${result.output.slice(0, 4200)}`);
+        results.push(`[工具 ${c.name} 结果]\n${result.output.slice(0, 8000)}`);
       }
       messages.push({ role: "user", content: results.join("\n\n") });
       continue;
