@@ -84,7 +84,7 @@ async function main(): Promise<void> {
     const registry = createDefaultRegistry();
     assert(registry.has("fetch_url") && registry.has("extract_links"), "registry: 抓取与抽取工具已注册");
     assert(registry.has("fetch_many"), "registry: 并发抓取工具已注册");
-    assert(registry.list().length === 5, "registry: 共 4 个工具");
+    assert(registry.list().length === 6, "registry: 共 5 个工具");
     assert(registry.has("websearch"), "registry: websearch 已注册");
 
     const fetched = await registry.invoke("fetch_url", { url: `${origin}/page`, format: "html" });

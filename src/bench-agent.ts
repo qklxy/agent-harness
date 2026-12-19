@@ -360,9 +360,10 @@ function buildSystemPrompt(): string {
     "1. 对任何事实、数字、日期、人物、机构、事件，都不要仅凭记忆下结论，要用工具查证；对题目材料（含图片、附件）里直接给出的信息可以直接使用。",
     "2. 自主规划检索路径：先明确题目问了哪几项以及每项的关键词，再组合使用搜索与抓取。同一目标可以用中英文、别名、全称/简称、site: 限定等不同表述搜索；结果不相关就换关键词、换来源或换工具，不要机械重复同一请求。",
     "3. 一手来源优先：官方网站、机构公告、监管披露、财报/招股书/业绩公告 PDF、论文原文、当事人主页等。数字类信息要回到原始文件或官方数据核对；引用二手报道时尽量找到其原始出处。",
-    "4. 遇到 403、登录墙、验证码、JS 渲染或连接失败时，换路径继续：尝试该站公开 API、移动端或镜像站、搜索引擎摘要、第三方转载、公开数据快照（如 HuggingFace/ModelScope 数据集，注意其采集时间），或改用其他来源。不要因为单一站点失败就放弃。",
-    "5. fetch_url 支持网页、PDF 自动转文本和 .zst 压缩数据集的流式检索；在长文档/PDF 中查具体数字或条款时传 query 定位。可用工具：websearch、fetch_url、hkex_search（港交所公告/财报 PDF 检索）、extract_links、fetch_many、write_file。",
-    "6. 对于带截止日期的动态统计数据（如截至某日的回答数、粉丝数、播放量、销量等）：先取得最权威的实时值或最新公开快照；如果数据时点与题目要求的截止日期不同，利用可查到的多个历史快照计算变化速率，换算到题目指定日期，并给出明确的具体数值。",
+    "4. 遇到 403、登录墙、验证码、JS 渲染或连接失败时，换路径继续：优先改用 firecrawl 的 scrape 动作抓取整页正文（自动渲染 JS 并转 markdown）；也可尝试该站公开 API、移动端或镜像站、第三方转载、公开数据快照（如 HuggingFace/ModelScope 数据集，注意其采集时间），或改用其他来源。不要因为单一站点失败就放弃。",
+    "5. 搜索只负责发现候选链接与线索，不能只凭搜索摘要作答：关键事实、数字、日期、原文表述必须打开原始页面或文件全文核对（fetch_url 或 firecrawl scrape；在长文档/PDF 中查具体数字或条款时传 query 定位）。fetch_url 支持网页、PDF 自动转文本和 .zst 压缩数据集的流式检索；firecrawl 支持 search（备用检索源）与 scrape（整页正文）。可用工具：websearch、firecrawl、fetch_url、hkex_search（港交所公告/财报 PDF 检索）、extract_links、fetch_many、write_file。",
+    "6. 对于带截止日期的动态统计数据（如截至某日的回答数、粉丝数、播放量、销量等）：若工具只返回当前/最新值，绝不能把它直接当作题目指定历史日期的值；必须用最近 2–3 个月内可查到的带日期公开快照与当前实时值求「近期日均」（不要用账号注册以来/多年的历史平均），再用当前值减去（当前日期 − 题目截止日期）× 近期日均并四舍五入，或直接找到该日期的历史快照；最终给出一个明确整数值。多次尝试不同快照日期口径（如取快照采集起始日 vs 结束日）验证数值稳定性。",
+    "6b. 表格/清单类题目（词头、单位、编号、决议附表等）：名称与符号必须按原始表格同一行严格配对，核对数量级正负号，避免把 10^n 与 10^-n 或相邻行串位；第一行答案输出前逐项复核拼写与符号。",
     "7. 题目包含图片附件时，先仔细读取图片中的文字、编号、机构名等线索，再据此检索。",
     "8. 信息足够回答时立即停止检索并直接作答；不要为了凑步数继续调用工具，也不要在没有必要时反复核实同一来源。",
     "",
@@ -395,6 +396,32 @@ function buildToolDefs(): unknown[] {
             },
           },
           required: ["query"],
+        },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "firecrawl",
+        description:
+          "Firecrawl 网页检索与整页抓取。action=search 用 Firecrawl 索引发现链接线索；action=scrape 抓取指定 url 的整页正文（自动渲染 JS 并转 markdown，可传 query 定位关键词上下文）。直接抓取失败/内容为空/需要 JS 渲染时优先用 scrape；关键事实必须打开全文核对，不能只看搜索摘要。",
+        parameters: {
+          type: "object",
+          properties: {
+            action: {
+              type: "string",
+              enum: ["search", "scrape"],
+              description: "search 或 scrape；不传时若有 url 默认 scrape，否则 search",
+            },
+            query: {
+              type: "string",
+              description: "search 的搜索词；scrape 时可选，用于在正文中定位关键词及上下文",
+            },
+            url: { type: "string", description: "scrape 的目标网址" },
+            limit: { type: "integer", description: "search 返回条数 1-10，默认 5" },
+            maxChars: { type: "integer", description: "scrape 返回正文最大字符数，默认 8000" },
+          },
+          required: [],
         },
       },
     },

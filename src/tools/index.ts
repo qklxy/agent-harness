@@ -6,6 +6,7 @@ import { fetchUrlTool } from "./fetch-url.js";
 import { extractLinksTool } from "./extract-links.js";
 import { fetchManyTool } from "./fetch-many.js";
 import { webSearchTool } from "./websearch.js";
+import { firecrawlTool } from "./firecrawl.js";
 
 export interface ToolDefinition {
   name: string;
@@ -58,6 +59,8 @@ export const echoTool: ToolDefinition = {
   run: (args) => String(args.text ?? ""),
 };
 
+export { firecrawlScrape, firecrawlSearch, firecrawlTool } from "./firecrawl.js";
+export type { FirecrawlSearchItem } from "./firecrawl.js";
 export { fetchUrl, htmlToText, fetchUrlTool } from "./fetch-url.js";
 export type { FetchUrlOptions, FetchUrlResult } from "./fetch-url.js";
 export { extractLinks, extractLinksTool } from "./extract-links.js";
@@ -82,7 +85,7 @@ export type {
 } from "./websearch.js";
 
 /**
- * 默认工具集：echo + fetch_url + extract_links + fetch_many + websearch。
+ * 默认工具集：echo + fetch_url + extract_links + fetch_many + websearch + firecrawl。
  * 注意：TUI / preset 走的是 PluginManager 注入，不复用这里的全量注册。
  */
 export function createDefaultRegistry(): ToolRegistry {
@@ -91,5 +94,6 @@ export function createDefaultRegistry(): ToolRegistry {
     .register(fetchUrlTool)
     .register(extractLinksTool)
     .register(fetchManyTool)
-    .register(webSearchTool);
+    .register(webSearchTool)
+    .register(firecrawlTool);
 }
